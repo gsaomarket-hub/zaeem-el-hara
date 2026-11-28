@@ -1,0 +1,89 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java JDK
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'zulu'
+          java-version: '21'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Apply exact custom icons and splash screen
+        run: |
+          sudo apt-get update && sudo apt-get install -y imagemagick
+          chmod +x ./apply-assets.sh
+          ./apply-assets.sh
+
+      - name: Sync Capacitor Android assets
+        run: npx cap sync android
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x ./android/gradlew
+
+      - name: Build Debug APK
+        run: |
+          cd android
+          ./gradlew assembleDebug
+
+      - name: Publish APK to GitHub Releases
+        if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        continue-on-error: true
+        with:
+          tag_name: rolling-apk
+          name: "أحدث نسخة APK - زعيم الحارة"
+          body: |
+            تم بناء نسخة APK تلقائياً بواسطة GitHub Actions.
+            - اسم الملف: `app-debug.apk`
+          files: android/app/build/outputs/apk/debug/app-debug.apk
+          prerelease: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate Direct Download Links
+        run: |
+          echo "## 📱 روابط تحميل تطبيق أندرويد (APK)" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### 1️⃣ الرابط المباشر من GitHub Releases:" >> $GITHUB_STEP_SUMMARY
+          echo "- 📥 [تحميل مباشر لـ app-debug.apk](https://github.com/${{ github.repository }}/releases/download/rolling-apk/app-debug.apk)" >> $GITHUB_STEP_SUMMARY
+          echo "- 🏷️ [صفحة الإصدارات Releases](https://github.com/${{ github.repository }}/releases/tag/rolling-apk)" >> $GITHUB_STEP_SUMMARY
+          
+          # الرفع إلى سيرفر تحميل سريع ومباشر كخيار فوري
+          UPLOAD_RES=$(curl -s -F "file=@android/app/build/outputs/apk/debug/app-debug.apk" https://tmpfiles.org/api/v1/upload || true)
+          PAGE_URL=$(echo "$UPLOAD_RES" | grep -o 'https://tmpfiles.org/[^"]*' | head -n 1 || true)
+          if [ -n "$PAGE_URL" ]; then
+            DIRECT_URL=$(echo "$PAGE_URL" | sed 's|tmpfiles.org/|tmpfiles.org/dl/|')
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "### 2️⃣ رابط فوري ومباشر بديل (بدون الحاجة لأي حساب):" >> $GITHUB_STEP_SUMMARY
+            echo "- ⚡ [اضغط هنا للتحميل المباشر الفوري]($DIRECT_URL)" >> $GITHUB_STEP_SUMMARY
+            echo ""
+            echo "=================================================="
+            echo "Direct Download URL: $DIRECT_URL"
+            echo "=================================================="
+          fi
+
+
