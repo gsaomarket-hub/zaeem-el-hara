@@ -26,21 +26,13 @@ export function createGameServer(options = {}) {
     return String(process.env.ROOM_CREATE_PASSWORD || '');
   };
 
-  let claimedAuth = null; // { salt, hash } — يُستخدم فقط إذا لم يُحدّد ROOM_CREATE_PASSWORD في البيئة
-
-  const hasConfiguredPassword = () => Boolean(getConfiguredPassword() || claimedAuth);
+  const hasConfiguredPassword = () => Boolean(getConfiguredPassword());
 
   const verifyCreatePassword = input => {
     if (typeof input !== 'string' || !input.length) return false;
     const envPw = getConfiguredPassword();
-    if (envPw) {
-      return crypto.timingSafeEqual(sha256(input), sha256(envPw));
-    }
-    if (claimedAuth) {
-      const derived = crypto.scryptSync(input, claimedAuth.salt, 64);
-      return crypto.timingSafeEqual(derived, claimedAuth.hash);
-    }
-    return false;
+    if (!envPw) return false;
+    return crypto.timingSafeEqual(sha256(input), sha256(envPw));
   };
 
   const app = express();
@@ -64,20 +56,6 @@ export function createGameServer(options = {}) {
 
   app.get('/api/room-auth/status', (_req, res) => {
     res.json({ configured: hasConfiguredPassword(), ttlMs: roomTtlMs });
-  });
-
-  app.post('/api/room-auth/setup', (req, res) => {
-    if (hasConfiguredPassword()) {
-      return res.status(409).json({ err: 'كلمة المرور مهيّأة بالفعل' });
-    }
-    const pw = req.body?.password;
-    if (typeof pw !== 'string' || pw.length < 4 || pw.length > 128) {
-      return res.status(400).json({ err: 'يجب أن تتكون كلمة المرور من 4 أحرف على الأقل' });
-    }
-    const salt = crypto.randomBytes(16).toString('hex');
-    const hash = crypto.scryptSync(pw, salt, 64);
-    claimedAuth = { salt, hash };
-    return res.json({ ok: true });
   });
 
   const rooms = new Map();
@@ -183,7 +161,7 @@ export function createGameServer(options = {}) {
       const password = isObj ? arg.password : '';
 
       if (!hasConfiguredPassword()) {
-        return cb?.({ err: 'كلمة مرور إنشاء الغرف غير مهيّأة بعد — يرجى تعيينها أولاً', needsSetup: true });
+        return cb?.({ err: 'خدمة إنشاء الغرف غير مهيّأة حالياً', notConfigured: true });
       }
       if (!verifyCreatePassword(password)) {
         return cb?.({ err: 'كلمة المرور غير صحيحة' });

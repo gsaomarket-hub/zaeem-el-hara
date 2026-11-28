@@ -250,7 +250,15 @@ async function fetchRoomAuthStatus() {
   }
 }
 
-function openCreatePasswordModal(playerName, forceSetup = false) {
+function openCreatePasswordModal(playerName) {
+  const showUnavailable = () => {
+    modal(`<h3>⚠️ الخدمة غير مهيّأة</h3>
+      <p class="hint warn" style="color:#e88b7d">خدمة إنشاء الغرف غير مهيّأة حالياً على الخادم. يرجى المحاولة لاحقاً.</p>
+      <button id="cp-close" class="btn ghost">إغلاق</button>`, () => {
+      $('#cp-close').onclick = () => closeModal();
+    });
+  };
+
   const showPrompt = () => {
     modal(`<h3>🔐 إنشاء لعبة جديدة</h3>
       <p class="hint">أدخل كلمة المرور لإنشاء غرفة جديدة:</p>
@@ -273,11 +281,6 @@ function openCreatePasswordModal(playerName, forceSetup = false) {
         goBtn.disabled = true;
         socket.emit('create', { name: playerName, password: pw }, r => {
           goBtn.disabled = false;
-          if (r?.needsSetup) {
-            closeModal();
-            deferModal(() => openCreatePasswordModal(playerName, true), 140);
-            return;
-          }
           if (r?.err) {
             errEl.textContent = r.err;
             errEl.hidden = false;
@@ -309,87 +312,8 @@ function openCreatePasswordModal(playerName, forceSetup = false) {
     });
   };
 
-  const showSetup = () => {
-    modal(`<h3>🔐 تعيين كلمة مرور إنشاء الغرف</h3>
-      <p class="hint">لم تُعيَّن كلمة مرور في إعدادات الخادم بعد. اختر كلمة مرور أولية لإنشاء الغرف (تُحفظ مشفّرة على الخادم):</p>
-      <input id="cp-pass" class="fld" type="password" placeholder="كلمة المرور (4 أحرف على الأقل)" autocomplete="new-password">
-      <input id="cp-pass2" class="fld" type="password" placeholder="تأكيد كلمة المرور" autocomplete="new-password">
-      <p id="cp-err" class="hint warn" hidden></p>
-      <button id="cp-setup" class="btn big">حفظ كلمة المرور وإنشاء الغرفة</button>
-      <button id="cp-cancel" class="btn ghost">إلغاء</button>`, () => {
-      const inp = $('#cp-pass');
-      const inp2 = $('#cp-pass2');
-      const errEl = $('#cp-err');
-      const btn = $('#cp-setup');
-      const submitSetup = async () => {
-        const pw = inp.value;
-        if (pw.length < 4) {
-          errEl.textContent = 'يجب أن تتكون كلمة المرور من 4 أحرف على الأقل';
-          errEl.hidden = false;
-          inp.focus();
-          return;
-        }
-        if (pw !== inp2.value) {
-          errEl.textContent = 'كلمتا المرور غير متطابقتين';
-          errEl.hidden = false;
-          inp2.focus();
-          return;
-        }
-        errEl.hidden = true;
-        btn.disabled = true;
-        try {
-          const url = (BACKEND_URL || '') + '/api/room-auth/setup';
-          const res = await fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ password: pw }),
-          });
-          const data = await res.json();
-          if (!res.ok && res.status !== 409) {
-            btn.disabled = false;
-            errEl.textContent = data?.err || 'تعذر حفظ كلمة المرور';
-            errEl.hidden = false;
-            return;
-          }
-          socket.emit('create', { name: playerName, password: pw }, r => {
-            btn.disabled = false;
-            if (r?.err) {
-              errEl.textContent = r.err;
-              errEl.hidden = false;
-              toast(r.err);
-              return;
-            }
-            if (r?.code) {
-              closeModal();
-              myId = r.pid;
-              setSes({
-                code: r.code,
-                pid: r.pid,
-                token: r.token,
-                name: playerName,
-                roomCreatedAt: r.roomCreatedAt,
-                roomExpiresAt: r.roomExpiresAt,
-              });
-              location.hash = r.code;
-              updateResumeBtn();
-            }
-          });
-        } catch {
-          btn.disabled = false;
-          errEl.textContent = 'تعذر الاتصال بالخادم';
-          errEl.hidden = false;
-        }
-      };
-      btn.onclick = submitSetup;
-      inp2.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); submitSetup(); } };
-      $('#cp-cancel').onclick = () => closeModal();
-      setTimeout(() => inp?.focus(), 40);
-    });
-  };
-
-  if (forceSetup) { showSetup(); return; }
   fetchRoomAuthStatus().then(st => {
-    if (st && st.configured === false) showSetup();
+    if (st && st.configured === false) showUnavailable();
     else showPrompt();
   });
 }

@@ -154,11 +154,14 @@ async function connectSocketClient(baseUrl) {
 
 async function startTestServer(t, opts = {}) {
   let fakeNow = opts.initialNow ?? 1_700_000_000_000;
-  const srv = createGameServer({
-    roomCreatePassword: opts.roomCreatePassword ?? 'zaeem-secret-2026',
+  const serverOpts = {
     roomTtlMs: opts.roomTtlMs ?? ONE_HOUR,
     now: () => fakeNow,
-  });
+  };
+  if (!opts.useEnvPassword) {
+    serverOpts.roomCreatePassword = opts.roomCreatePassword ?? 'zaeem-secret-2026';
+  }
+  const srv = createGameServer(serverOpts);
   await new Promise(resolve => srv.http.listen(0, '127.0.0.1', resolve));
   const { port } = srv.http.address();
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -171,8 +174,15 @@ async function startTestServer(t, opts = {}) {
   };
 }
 
-test('1 & 2 & 3. Create requires server-verified password; wrong password fails; join by code needs NO password', async t => {
-  const { srv, baseUrl } = await startTestServer(t, { roomCreatePassword: 'HaraPassword#1' });
+test('1 & 2 & 3. Create requires server-verified process.env.ROOM_CREATE_PASSWORD; wrong password fails; join by code needs NO password', async t => {
+  const prevEnv = process.env.ROOM_CREATE_PASSWORD;
+  process.env.ROOM_CREATE_PASSWORD = 'HaraPassword#1';
+  t.after(() => {
+    if (prevEnv === undefined) delete process.env.ROOM_CREATE_PASSWORD;
+    else process.env.ROOM_CREATE_PASSWORD = prevEnv;
+  });
+
+  const { srv, baseUrl } = await startTestServer(t, { useEnvPassword: true });
 
   // حالة التهيئة لا تكشف كلمة المرور إطلاقاً
   const stRes = await fetch(`${baseUrl}/api/room-auth/status`);
@@ -194,7 +204,7 @@ test('1 & 2 & 3. Create requires server-verified password; wrong password fails;
   assert.match(bad2.err, /كلمة المرور غير صحيحة/);
   assert.equal(srv.rooms.size, 0);
 
-  // 1. إنشاء الغرفة بكلمة المرور الصحيحة
+  // 1. إنشاء الغرفة بكلمة المرور الصحيحة من process.env.ROOM_CREATE_PASSWORD
   const created = await host.emitAck('create', { name: 'أبو شهاب', password: 'HaraPassword#1' });
   assert.ok(created.code && created.code.length === 5);
   assert.ok(created.pid && created.token);
@@ -218,40 +228,64 @@ test('1 & 2 & 3. Create requires server-verified password; wrong password fails;
   assert.deepEqual(guestState.players.map(p => p.name), ['أبو شهاب', 'عصام']);
 });
 
-test('Password setup fallback works once when ROOM_CREATE_PASSWORD env var is empty', async t => {
-  const { srv, baseUrl } = await startTestServer(t, { roomCreatePassword: '' });
-
-  const st1 = await (await fetch(`${baseUrl}/api/room-auth/status`)).json();
-  assert.equal(st1.configured, false);
-
-  const host = await connectSocketClient(baseUrl);
-  t.after(() => host.close());
-
-  const beforeSetup = await host.emitAck('create', { name: 'مضيف', password: 'anything' });
-  assert.equal(beforeSetup.needsSetup, true);
-  assert.equal(srv.rooms.size, 0);
-
-  const setupRes = await fetch(`${baseUrl}/api/room-auth/setup`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: 'FirstRunPass99' }),
+test('Missing or empty ROOM_CREATE_PASSWORD rejects room creation and /api/room-auth/setup is completely removed', async t => {
+  const prevEnv = process.env.ROOM_CREATE_PASSWORD;
+  t.after(() => {
+    if (prevEnv === undefined) delete process.env.ROOM_CREATE_PASSWORD;
+    else process.env.ROOM_CREATE_PASSWORD = prevEnv;
   });
-  assert.equal(setupRes.status, 200);
 
-  // لا يمكن استبدال كلمة المرور بعد تعيينها
-  const setupAgain = await fetch(`${baseUrl}/api/room-auth/setup`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: 'HijackPass' }),
-  });
-  assert.equal(setupAgain.status, 409);
+  for (const val of [undefined, '']) {
+    if (val === undefined) delete process.env.ROOM_CREATE_PASSWORD;
+    else process.env.ROOM_CREATE_PASSWORD = val;
 
-  const wrongAfter = await host.emitAck('create', { name: 'مضيف', password: 'HijackPass' });
-  assert.match(wrongAfter.err, /كلمة المرور غير صحيحة/);
+    const { srv, baseUrl } = await startTestServer(t, { useEnvPassword: true });
 
-  const okAfter = await host.emitAck('create', { name: 'مضيف', password: 'FirstRunPass99' });
-  assert.ok(okAfter.code);
-  assert.equal(srv.rooms.size, 1);
+    const st1 = await (await fetch(`${baseUrl}/api/room-auth/status`)).json();
+    assert.equal(st1.configured, false);
+
+    // مسار الإعداد محذوف بالكامل ولا يسمح لأي زائر بتعيين كلمة مرور
+    const setupRes = await fetch(`${baseUrl}/api/room-auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'VisitorPass99' }),
+    });
+    assert.equal(setupRes.status, 404);
+
+    const host = await connectSocketClient(baseUrl);
+    const rej1 = await host.emitAck('create', { name: 'مضيف', password: 'VisitorPass99' });
+    assert.equal(rej1.notConfigured, true);
+    assert.match(rej1.err, /غير مهيّأة/);
+    assert.equal(rej1.code, undefined);
+    assert.equal(srv.rooms.size, 0);
+
+    const rej2 = await host.emitAck('create', { name: 'مضيف', password: '' });
+    assert.equal(rej2.notConfigured, true);
+    assert.equal(srv.rooms.size, 0);
+
+    await host.close();
+  }
+
+  // التحقق من عدم وجود أي واجهة أو مسار إعداد لكلمة المرور في app.js أو server/index.js
+  const [appJs, serverJs] = await Promise.all([
+    readFile(new URL('../public/app.js', import.meta.url), 'utf8'),
+    readFile(new URL('../server/index.js', import.meta.url), 'utf8'),
+  ]);
+  assert.equal(appJs.includes('/api/room-auth/setup'), false);
+  assert.equal(appJs.includes('cp-setup'), false);
+  assert.equal(serverJs.includes('/api/room-auth/setup'), false);
+  assert.equal(serverJs.includes('claimedAuth'), false);
+
+  // التحقق من رسالة الواجهة عند عودة configured: false
+  const h = await browserHarness(t);
+  h.window.fetch = async () => ({ ok: true, json: async () => ({ configured: false, ttlMs: ONE_HOUR }) });
+  h.$('#name').value = 'زائر';
+  h.$('#btn-create').click();
+  await settle(30);
+  assert.equal(h.$('#modal').classList.contains('open'), true);
+  assert.match(h.$('#m-body').textContent, /غير مهيّأة/);
+  assert.equal(h.$('#cp-setup'), null);
+  assert.equal(h.$('#cp-pass'), null);
 });
 
 test('4. Rooms expire and are deleted after 60 minutes (both active and empty/disconnected rooms)', async t => {
