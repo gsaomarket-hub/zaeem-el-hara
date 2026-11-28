@@ -1,7 +1,0 @@
-<?xml version='1.0' encoding='utf-8'?>
-<resources>
-    <string name="app_name">زعيم الحارة</string>
-    <string name="title_activity_main">زعيم الحارة</string>
-    <string name="package_name">com.ghassanayman.zaeemelhara</string>
-    <string name="custom_url_scheme">com.ghassanayman.zaeemelhara</string>
-</resources>
