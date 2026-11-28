@@ -1,0 +1,30 @@
+{
+  "name": "zaeem-el-hara",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "node server/index.js",
+    "build": "echo 'No build required for static/server'",
+    "lint": "echo 'No lint required for server/static'",
+    "dev": "PORT=3000 node server/index.js",
+    "update:assets": "bash apply-assets.sh",
+    "sync:web:from-apk": "sh sync-web-from-apk.sh",
+    "cap:sync": "npx cap sync android",
+    "cap:open": "npx cap open android",
+    "test": "node --experimental-vm-modules --test tests/*.test.js"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.5.0",
+    "@capacitor/cli": "^8.5.0",
+    "@capacitor/core": "^8.5.0",
+    "@capacitor/splash-screen": "^8.0.2",
+    "express": "^4.19.2",
+    "socket.io": "^4.7.5"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0"
+  }
+}
