@@ -2,7 +2,7 @@
 //  محرك اللعبة — كل المنطق على السيرفر (server-authoritative)
 //  العميل لا يعرف أبداً كروت الآخرين ولا حل الجريمة
 // ============================================================
-import { CHARACTERS, WEAPONS, PLACES, HELP_CARDS, MAFIA_CARDS } from './data.js';
+import { CHARACTERS, WEAPONS, PLACES, HELP_CARDS } from './data.js';
 import * as M from './map.js';
 
 const rnd = n => Math.floor(Math.random() * n);
@@ -15,13 +15,7 @@ export const PHASE = {
   HELP: 'help', ASK: 'ask', ANSWER: ' answer'.trim(), NOTES: 'notes',
   ACCUSE: 'accuse', OVER: 'over',
   FINAL: 'final',        // توقع نهائي جماعي بعد كرت «قرّبت»
-  MAFIA_VOTE: 'mafia_vote',
-  MAFIA_NIGHT: 'mafia_night',
 };
-
-export const mafiaRoleName = r => MAFIA_CARDS.find(c => c.key === r)?.name || r;
-export const aliveSpies = g => alive(g).filter(p => p.mafiaRole === 'spy');
-export const aliveNonSpies = g => alive(g).filter(p => p.mafiaRole !== 'spy');
 
 // عضاوات الحارة: من يحمل إحدى هذه الشخصيات هو وحده المخوّل بالتصويت
 // في كرت «قرّبت». (معتز · الزعيم ابو صالح · العقيد ابو شهاب ·
@@ -32,53 +26,24 @@ export const COUNCIL_CHARS = ['c02', 'c09', 'c10', 'c08', 'c01', 'c05'];
 export const councilOf = g =>
   alive(g).filter(p => p.hand.some(c => COUNCIL_CHARS.includes(c)));
 
-export function buildHelpDeck(mode = 'classic') {
+export function buildHelpDeck() {
   const deck = [];
   for (const c of HELP_CARDS) {
-    if (c.mafiaOnly && mode !== 'mafia') continue;
     for (let i = 0; i < c.copies; i++) deck.push(c.key);
   }
   return shuffle(deck);
 }
 
-export function normalizeMafiaStartRound(val) {
-  const n = Math.floor(Number(val));
-  if (!Number.isFinite(n) || n < 1) return 1;
-  return Math.min(10, n);
-}
-
-export function createGame(roomCode, mode = 'classic', opts = {}) {
+export function createGame(roomCode) {
   return {
     code: roomCode,
-    mode: mode === 'mafia' ? 'mafia' : 'classic',
-    mafiaStartRound: normalizeMafiaStartRound(opts?.mafiaStartRound),
     phase: PHASE.LOBBY, players: [], order: [], turnIdx: 0, round: 1,
     solution: null, extras: [], helpDeck: [], helpDiscard: [],
     dice: null, moveBudget: 0, movedThisTurn: false, helpUsedThisTurn: false,
     pending: null,   // إجراء يحتاج إدخال من لاعب
     question: null,  // السؤال الجاري
-    mafia: null, mafiaResolved: false, mafiaWin: false, mafiaWinners: null, mafiaReport: null,
-    spyRevealAlert: null,
     log: [], winner: null, createdAt: Date.now(),
   };
-}
-
-export function setGameMode(g, pid, mode) {
-  if (g.phase !== PHASE.LOBBY) return { err: 'لا يمكن تغيير الطور بعد بدء اللعبة' };
-  const p = g.players.find(x => x.id === pid);
-  if (!p?.isHost) return { err: 'المضيف فقط يغيّر الطور' };
-  g.mode = mode === 'mafia' ? 'mafia' : 'classic';
-  return { ok: true, mode: g.mode };
-}
-
-export function setMafiaStartRound(g, pid, rounds) {
-  if (g.phase !== PHASE.LOBBY) return { err: 'لا يمكن تغيير إعدادات المافيا بعد بدء اللعبة' };
-  const p = g.players.find(x => x.id === pid);
-  if (!p?.isHost) return { err: 'المضيف فقط يغيّر إعدادات اللعبة' };
-  const n = Math.floor(Number(rounds));
-  if (!Number.isFinite(n) || n < 1 || n > 10) return { err: 'اختر عدداً بين 1 و 10 جولات' };
-  g.mafiaStartRound = n;
-  return { ok: true, mafiaStartRound: g.mafiaStartRound };
 }
 
 // كل فئة فيها 10 بطاقات، تُسحب منها واحدة للجريمة ⟶ 9 بطاقات للتوزيع
@@ -95,42 +60,9 @@ export function addPlayer(g, id, name) {
     status: 'active',      // active | farari | muabbad | edam | dead | out
     statusUntil: 0, doubleSteps: 0, blockedAccuse: 0,
     orderRoll: null, seen: [], notesReady: false, revealed: false,
-    mafiaRole: null, mafiaInspects: [], mafiaPrivateMsg: null,
-    spyReveal: null, spyReveals: [],
   };
   g.players.push(p);
   return { player: p };
-}
-
-export function dealMafiaRoles(g) {
-  const n = g.players.length;
-  const indices = shuffle(g.players.map((_, i) => i));
-  const guaranteedSpyIdx = indices[0];
-  const restIndices = indices.slice(1);
-
-  const pool = [];
-  for (let i = 0; i < n; i++) pool.push('citizen');
-  pool.push('doctor', 'detective', 'sniper');
-  if (n > 5) pool.push('spy'); // أكثر من 5 لاعبين ⟵ كرت جاسوس ثانٍ ضمن القرعة العشوائية
-
-  const drawnPool = shuffle(pool);
-  g.players.forEach(p => {
-    p.mafiaRole = null;
-    p.mafiaInspects = [];
-    p.mafiaPrivateMsg = null;
-    p.spyReveal = null;
-    p.spyReveals = [];
-  });
-  g.players[guaranteedSpyIdx].mafiaRole = 'spy';
-  restIndices.forEach((pIdx, k) => {
-    g.players[pIdx].mafiaRole = drawnPool[k];
-  });
-  g.mafia = null;
-  g.mafiaResolved = false;
-  g.mafiaWin = false;
-  g.mafiaWinners = null;
-  g.mafiaReport = null;
-  g.spyRevealAlert = null;
 }
 
 export function startGame(g) {
@@ -154,13 +86,10 @@ export function startGame(g) {
   });
   // بقية بطاقات كل فئة تُكشف للجميع ليشطبوها من المحضر
   g.extras = [...pools.character.slice(n), ...pools.weapon.slice(n), ...pools.place.slice(n)];
-  g.helpDeck = buildHelpDeck(g.mode);
-  if (g.mode === 'mafia') dealMafiaRoles(g);
+  g.helpDeck = buildHelpDeck();
   g.phase = PHASE.ORDER;
   g.players.forEach(p => { p.orderRoll = null; p.pos = M.START; });
-  log(g, g.mode === 'mafia'
-    ? '🎭 بدأت لعبة مافيا زعيم الحارة — ارموا النرد لتحديد من يبدأ.'
-    : 'بدأت اللعبة — ارموا النرد لتحديد من يبدأ.');
+  log(g, 'بدأت اللعبة — ارموا النرد لتحديد من يبدأ.');
   return { ok: true };
 }
 
@@ -465,26 +394,6 @@ function applyHelp(g, p, def) {
       }
       break;
     }
-    case 'kashf_jasous': {
-      if (g.mode === 'mafia') {
-        const spies = aliveSpies(g);
-        const rev = {
-          spies: spies.map(s => ({ id: s.id, name: s.name, isSelf: s.id === p.id })),
-          round: g.round,
-          at: Date.now(),
-        };
-        p.spyReveal = rev;
-        (p.spyReveals ||= []).push(rev);
-        g.spyRevealAlert = {
-          byId: p.id,
-          byName: p.name,
-          round: g.round,
-          at: rev.at,
-        };
-        log(g, `🕵️ سحب ${p.name} كرت "كشف الجاسوس" — كُشف له من يحمل كرت الجاسوس!`);
-      }
-      break;
-    }
   }
   g.helpDiscard.push(def.key);
   afterHelp(g);
@@ -493,10 +402,6 @@ function applyHelp(g, p, def) {
 // بعد تطبيق كرت المساعدة: رمية إضافية — إلا إذا كان دوراً تلقائياً (إعدام)
 function afterHelp(g) {
   if (g.autoTurn) { g.turnDone = true; return; }  // دور تلقائي (إعدام) — يتولاه endTurn
-  // خطّاف الطور المحلي (يُعيَّن فقط من مشغّل اللعب المحلي، والسيرفر لا يستخدمه):
-  // إن أعاد true فقد تولّى هو متابعة الدور — تستعمله اللعبة المحلية «بلا خريطة»
-  // كي يعود اللاعب لقائمة إجراءاته بدل إنهاء الدور آلياً بعد كرت المساعدة.
-  if (typeof g.afterHelpHook === 'function' && g.afterHelpHook(g)) return;
   const p = cur(g);
   // إذا أوقع الكرت حكماً يمنع اللاعب من متابعة دوره، ينتهي دوره فوراً
   if (p && ['muabbad', 'edam', 'dead', 'out'].includes(p.status)) { endTurn(g); return; }
@@ -604,41 +509,6 @@ function finishRollOffInner(g, pd, force) {
     eliminate(g, victim, 'revenge');
     log(g, `الثأر — ${head}: مات ${victim.name} وكُشفت كروته.`);
     if (checkEndAfterElimination(g)) return;
-  } else if (pd.kind === 'mafia_kill') {
-    const roleLabel = mafiaRoleName(pd.mafiaRole);
-    if (same) {
-      eliminate(g, B, pd.mafiaRole === 'spy' ? 'mafia_spy' : 'mafia_sniper');
-      g.mafia?.nightOutcomes.push({
-        type: 'killed', role: pd.mafiaRole,
-        targetId: B.id, targetName: B.name, mafiaRole: B.mafiaRole,
-      });
-      log(g, `💀 ${roleLabel} اغتال ${B.name} (${head}) — وكُشفت كروته.`);
-      if (checkMafiaWinOnly(g)) {
-        g.mafiaReport = {
-          round: g.mafia?.round || g.round - 1,
-          voteOutcome: g.mafia?.voteOutcome || null,
-          nightOutcomes: g.mafia?.nightOutcomes || [],
-          spiesDefeated: false,
-          at: Date.now(),
-        };
-        g.mafia = null;
-        return;
-      }
-    } else {
-      g.mafia?.nightOutcomes.push({
-        type: 'survived_duel', role: pd.mafiaRole,
-        targetId: B.id, targetName: B.name,
-      });
-      if (B) {
-        B.mafiaPrivateMsg = {
-          text: `🛡️ حاول ${roleLabel} اغتيالك، لكنك نجوت باختلاف النرد!`,
-          at: Date.now(),
-        };
-      }
-      log(g, `🛡️ نجا ${B.name} من محاولة اغتيال (${roleLabel}) (${head}).`);
-    }
-    startNextMafiaDuel(g);
-    return;
   } else if (pd.kind === 'duel') {
     // A صاحب الكرت، B المتحدَّى
     if (same) {
@@ -943,7 +813,7 @@ export function notesReady(g, pid) {
 
 /** إنهاء الدور يدوياً في أي وقت — صمّام أمان ضد أي تعليق */
 export function forceEndTurn(g, pid) {
-  if ([PHASE.LOBBY, PHASE.ORDER, PHASE.OVER, PHASE.FINAL, PHASE.MAFIA_VOTE, PHASE.MAFIA_NIGHT].includes(g.phase))
+  if ([PHASE.LOBBY, PHASE.ORDER, PHASE.OVER, PHASE.FINAL].includes(g.phase))
     return { err: 'لا يمكن إنهاء الدور الآن' };
   const isTurn = g.order[g.turnIdx] === pid;
   const myPending = g.pending && g.pending.playerId === pid;
@@ -978,32 +848,9 @@ export function saveNotes(g, pid, notes) {
   if (p) p.notes = notes;
 }
 
-// ---------------- فحص الفوز في طور المافيا / العادي ----------------
-function checkMafiaWinOnly(g) {
-  if (g.mode !== 'mafia' || g.phase === PHASE.OVER) return false;
-  const spies = aliveSpies(g);
-  const nonSpies = aliveNonSpies(g);
-  if (spies.length > 0 && nonSpies.length === 0) {
-    g.phase = PHASE.OVER;
-    g.winner = spies[0].id;
-    g.mafiaWin = true;
-    g.mafiaWinners = spies.map(s => s.id);
-    log(g, `🎭 فاز ${spies.length > 1 ? 'الجاسوسان' : 'الجاسوس'}! تم القضاء على جميع اللاعبين الآخرين.`);
-    return true;
-  }
-  return false;
-}
-
+// ---------------- فحص الفوز ----------------
 export function checkEndAfterElimination(g) {
   if (g.phase === PHASE.OVER) return true;
-  if (g.mode === 'mafia') {
-    if (checkMafiaWinOnly(g)) return true;
-    const spies = aliveSpies(g);
-    if (spies.length === 0 && !g.mafiaResolved) {
-      g.mafiaResolved = true;
-      log(g, '🎉 تم كشف وقتل الجاسوس! تُستكمل اللعبة بشكل طبيعي الآن دون جلسات مافيا.');
-    }
-  }
   const living = alive(g);
   if (living.length <= 1) {
     g.phase = PHASE.OVER;
@@ -1016,7 +863,7 @@ export function checkEndAfterElimination(g) {
 // ---------------- كشف الجريمة ----------------
 export function accuse(g, pid, guess) {
   if (g.phase === PHASE.FINAL) return finalGuess(g, pid, guess);   // التوقع النهائي
-  if ([PHASE.LOBBY, PHASE.ORDER, PHASE.OVER, PHASE.MAFIA_VOTE, PHASE.MAFIA_NIGHT].includes(g.phase))
+  if ([PHASE.LOBBY, PHASE.ORDER, PHASE.OVER].includes(g.phase))
     return { err: 'لا يمكنك كشف الجريمة الآن' };
   const p = g.players.find(x => x.id === pid);
   if (!p || p.status === 'dead' || p.status === 'out') return { err: 'خارج اللعبة' };
@@ -1058,15 +905,8 @@ export function endTurn(g) {
   const prev = g.turnIdx;
   g.turnIdx = (g.turnIdx + 1) % g.order.length;
   if (g.turnIdx <= prev) {
-    const finishedRound = g.round;
     g.round++; onNewRound(g);
     if (g.phase === PHASE.OVER || g.phase === PHASE.FINAL) return;
-    // نهاية جولة كاملة في طور المافيا ⟵ تبدأ أول جلسة بعد العدد المحدد من الجولات ثم بعد كل جولة
-    const startAfter = Math.max(1, Number(g.mafiaStartRound) || 1);
-    if (g.mode === 'mafia' && !g.mafiaResolved && finishedRound >= startAfter && aliveSpies(g).length > 0) {
-      startMafiaVote(g);
-      return;
-    }
   }
   advanceToNextTurnPlayer(g, true);
 }
@@ -1089,14 +929,8 @@ function advanceToNextTurnPlayer(g, alreadyStepped = false) {
         const prev = g.turnIdx;
         g.turnIdx = (g.turnIdx + 1) % g.order.length;
         if (g.turnIdx <= prev) {
-          const finishedRound = g.round;
           g.round++; onNewRound(g);
           if (g.phase === PHASE.OVER || g.phase === PHASE.FINAL) return;
-          const startAfter = Math.max(1, Number(g.mafiaStartRound) || 1);
-          if (g.mode === 'mafia' && !g.mafiaResolved && finishedRound >= startAfter && aliveSpies(g).length > 0) {
-            startMafiaVote(g);
-            return;
-          }
         }
       }
     }
@@ -1146,382 +980,6 @@ function onNewRound(g) {
     g.endAfterRound = null;
     startFinalGuess(g, alive(g).map(p => p.id), 1);
   }
-}
-
-// ============================================================
-//  جلسة المافيا (بعد نهاية كل جولة كاملة)
-// ============================================================
-export function startMafiaVote(g) {
-  g.phase = PHASE.MAFIA_VOTE;
-  g.pending = null;
-  g.question = null;
-  const voters = alive(g).map(p => p.id);
-  g.mafia = {
-    round: g.round - 1,
-    voteStage: 'casting',   // 'casting' | 'review'
-    voters,
-    votes: {},              // pid → targetId | 'abstain'
-    confirmed: {},          // pid → true
-    revoting: {},           // pid → true (إعادة تصويت فردية)
-    voteOutcome: null,
-    nightActions: {},
-    nightOutcomes: [],
-    duels: [],
-    duelIdx: 0,
-    detectiveResult: null,
-    stageAt: Date.now(),
-  };
-  log(g, `🎭 عُقدت جلسة المافيا بعد الجولة ${g.mafia.round} — صوّتوا على من تشكون أنه الجاسوس.`);
-  return { ok: true };
-}
-
-function liveVoters(g, m) {
-  return m.voters.filter(id => {
-    const p = g.players.find(x => x.id === id);
-    return p && p.status !== 'dead' && p.status !== 'out';
-  });
-}
-
-export function mafiaVote(g, pid, targetId) {
-  const m = g.mafia;
-  if (g.phase !== PHASE.MAFIA_VOTE || !m) return { err: 'لا يوجد تصويت مافيا الآن' };
-  const lv = liveVoters(g, m);
-  if (!lv.includes(pid)) return { err: 'لست من المصوّتين' };
-  if (targetId !== 'abstain') {
-    if (targetId === pid) return { err: 'لا يمكنك التصويت على نفسك' };
-    if (!lv.includes(targetId)) return { err: 'لاعب غير صالح للتصويت' };
-  }
-  m.votes[pid] = targetId;
-  m.revoting[pid] = false;
-  // إن كان قد أكّد مسبقاً ثم أعاد التصويت، يُبقي غيرَ مؤكِّد حتى يؤكّد هو اختياره الجديد
-  m.confirmed[pid] = false;
-
-  if (m.voteStage === 'casting' && lv.every(id => m.votes[id] != null)) {
-    m.voteStage = 'review';
-    m.stageAt = Date.now();
-    log(g, '📊 اكتمل التصويت — راجعوا النتائج وأكّدوا أو أعيدوا التصويت.');
-  }
-  return { ok: true };
-}
-
-export function mafiaRevote(g, pid) {
-  const m = g.mafia;
-  if (g.phase !== PHASE.MAFIA_VOTE || !m || m.voteStage !== 'review')
-    return { err: 'لا يمكن إعادة التصويت الآن' };
-  const lv = liveVoters(g, m);
-  if (!lv.includes(pid)) return { err: 'لست من المصوّتين' };
-  m.revoting[pid] = true;
-  m.confirmed[pid] = false;
-  return { ok: true };
-}
-
-export function mafiaConfirmVote(g, pid) {
-  const m = g.mafia;
-  if (g.phase !== PHASE.MAFIA_VOTE || !m || m.voteStage !== 'review')
-    return { err: 'لا يوجد تصويت للتأكيد' };
-  const lv = liveVoters(g, m);
-  if (!lv.includes(pid)) return { err: 'لست من المصوّتين' };
-  if (m.votes[pid] == null) return { err: 'اختر تصويتك أولاً' };
-  m.revoting[pid] = false;
-  m.confirmed[pid] = true;
-
-  if (!lv.every(id => m.confirmed[id])) return { ok: true, waiting: true };
-
-  // حسم التصويت بعد تأكيد الجميع
-  const counts = {};
-  for (const id of lv) counts[id] = 0;
-  for (const id of lv) {
-    const v = m.votes[id];
-    if (v && v !== 'abstain' && counts[v] != null) counts[v]++;
-  }
-  const max = Math.max(0, ...Object.values(counts));
-  const top = max > 0 ? Object.keys(counts).filter(id => counts[id] === max) : [];
-
-  if (top.length === 1) {
-    const victim = g.players.find(p => p.id === top[0]);
-    eliminate(g, victim, 'mafia_vote');
-    m.voteOutcome = {
-      eliminatedId: victim.id,
-      eliminatedName: victim.name,
-      mafiaRole: victim.mafiaRole,
-      votes: max,
-      at: Date.now(),
-    };
-    log(g, `🗳️ أُقصي ${victim.name} بتصويت المافيا (${max} صوت) — كان كرته: ${mafiaRoleName(victim.mafiaRole)}.`);
-
-    if (checkMafiaWinOnly(g)) {
-      g.mafiaReport = {
-        round: m.round,
-        voteOutcome: m.voteOutcome,
-        nightOutcomes: [],
-        spiesDefeated: false,
-        at: Date.now(),
-      };
-      g.mafia = null;
-      return { ok: true };
-    }
-    if (aliveSpies(g).length === 0) {
-      g.mafiaResolved = true;
-      log(g, '🎉 تم كشف وقتل الجاسوس بالتصويت! تُستكمل اللعبة بشكل طبيعي الآن دون جلسات مافيا.');
-      g.mafiaReport = {
-        round: m.round,
-        voteOutcome: m.voteOutcome,
-        nightOutcomes: [],
-        spiesDefeated: true,
-        at: Date.now(),
-      };
-      g.mafia = null;
-      if (alive(g).length <= 1) {
-        g.phase = PHASE.OVER;
-        g.winner = alive(g)[0]?.id || null;
-        return { ok: true };
-      }
-      advanceToNextTurnPlayer(g, true);
-      return { ok: true };
-    }
-  } else {
-    m.voteOutcome = {
-      eliminatedId: null,
-      tied: top.length > 1,
-      abstained: max === 0,
-      at: Date.now(),
-    };
-    log(g, top.length > 1
-      ? '⚖️ تعادلت أصوات التصويت — لم يُقتل أحد، وتستكمل جلسة المافيا.'
-      : '⚖️ امتنع الجميع عن الحسم — لم يُقتل أحد، وتستكمل جلسة المافيا.');
-  }
-
-  startMafiaNight(g);
-  return { ok: true };
-}
-
-const NIGHT_ROLES = new Set(['spy', 'doctor', 'detective', 'sniper']);
-
-export function activeNightPlayers(g) {
-  return alive(g).filter(p => NIGHT_ROLES.has(p.mafiaRole));
-}
-
-export function startMafiaNight(g) {
-  const m = g.mafia;
-  if (!m) return;
-  g.phase = PHASE.MAFIA_NIGHT;
-  m.nightActions = {};
-  m.nightOutcomes = [];
-  m.duels = [];
-  m.duelIdx = 0;
-  m.detectiveResult = null;
-  m.stageAt = Date.now();
-  if (!activeNightPlayers(g).length) {
-    finishMafiaNight(g);
-  }
-}
-
-export function mafiaNightAction(g, pid, payload = {}) {
-  const m = g.mafia;
-  if (g.phase !== PHASE.MAFIA_NIGHT || !m) return { err: 'ليست مرحلة مهام المافيا' };
-  const p = g.players.find(x => x.id === pid);
-  if (!p || p.status === 'dead' || p.status === 'out') return { err: 'خارج اللعبة' };
-  if (!NIGHT_ROLES.has(p.mafiaRole)) return { err: 'لا تملك خاصية ليلية' };
-  if (m.nightActions[pid]) return { err: 'نفّذتَ مهمتك بالفعل لهذه الجولة' };
-
-  const skip = !!payload.skip;
-  if (skip && !['spy', 'sniper'].includes(p.mafiaRole) && !payload._auto) {
-    return { err: 'يجب اختيار لاعب' };
-  }
-
-  let target = null;
-  if (!skip) {
-    target = g.players.find(x => x.id === payload.targetId);
-    if (!target || target.status === 'dead' || target.status === 'out')
-      return { err: 'اختر لاعباً حياً' };
-    if (p.mafiaRole !== 'doctor' && target.id === pid)
-      return { err: 'لا يمكنك اختيار نفسك' };
-  }
-
-  m.nightActions[pid] = {
-    role: p.mafiaRole,
-    targetId: target?.id || null,
-    skip,
-  };
-
-  if (p.mafiaRole === 'detective' && target) {
-    const res = {
-      targetId: target.id,
-      targetName: target.name,
-      role: target.mafiaRole,
-      round: m.round,
-      at: Date.now(),
-    };
-    m.detectiveResult = res;
-    (p.mafiaInspects ||= []).push(res);
-  }
-
-  const needed = activeNightPlayers(g);
-  if (needed.every(x => m.nightActions[x.id])) {
-    resolveMafiaNight(g);
-  }
-  return { ok: true };
-}
-
-export function resolveMafiaNight(g) {
-  const m = g.mafia;
-  if (!m) return;
-  const spies = aliveSpies(g);
-  const validSpyTargets = spies
-    .map(s => m.nightActions[s.id]?.targetId)
-    .filter(Boolean);
-
-  let spyTargetId = null;
-  let spyAttackerId = spies[0]?.id || null;
-
-  if (spies.length >= 2) {
-    if (validSpyTargets.length === 0) {
-      // اتفق الجاسوسان على عدم اغتيال أحد هذه الجولة
-      spyTargetId = null;
-    } else if (validSpyTargets.length === spies.length && new Set(validSpyTargets).size === 1) {
-      spyTargetId = validSpyTargets[0];
-    } else {
-      const reasonText = validSpyTargets.length < spies.length
-        ? '❌ فشلت محاولة الاغتيال بسبب سوء التنسيق (اختار أحد الجاسوسين عدم اغتيال أحد بينما اختار الآخر هدفاً).'
-        : '❌ فشلت محاولة الاغتيال بسبب سوء التنسيق (اختار الجاسوسان هدفين مختلفين).';
-      for (const s of spies) {
-        s.mafiaPrivateMsg = {
-          text: reasonText,
-          at: Date.now(),
-        };
-      }
-      log(g, '🎭 فشلت محاولة الجاسوسين للاغتيال بسبب سوء التنسيق.');
-    }
-  } else if (spies.length === 1) {
-    spyTargetId = validSpyTargets[0] || null;
-  }
-
-  const sniper = alive(g).find(p => p.mafiaRole === 'sniper');
-  const sniperTargetId = sniper ? (m.nightActions[sniper.id]?.targetId || null) : null;
-
-  const doctor = alive(g).find(p => p.mafiaRole === 'doctor');
-  const hasDoctor = !!doctor;
-  const protectedId = doctor ? (m.nightActions[doctor.id]?.targetId || null) : null;
-
-  if (hasDoctor) {
-    const applyDirectAttempt = (role, targetId) => {
-      if (!targetId) return;
-      const target = g.players.find(x => x.id === targetId);
-      if (!target || target.status === 'dead' || target.status === 'out') return;
-      if (targetId === protectedId) {
-        m.nightOutcomes.push({ type: 'saved', role, targetId: target.id, targetName: target.name });
-        target.mafiaPrivateMsg = {
-          text: `🛡️ حاول ${mafiaRoleName(role)} اغتيالك، لكن الدكتور أنقذك!`,
-          at: Date.now(),
-        };
-        doctor.mafiaPrivateMsg = {
-          text: `🛡️ نجحت في حماية ${target.name} من محاولة اغتيال!`,
-          at: Date.now(),
-        };
-        log(g, `🛡️ نجا ${target.name} من محاولة اغتيال بفضل حماية الدكتور.`);
-      } else {
-        eliminate(g, target, role === 'spy' ? 'mafia_spy' : 'mafia_sniper');
-        m.nightOutcomes.push({
-          type: 'killed', role, targetId: target.id, targetName: target.name, mafiaRole: target.mafiaRole,
-        });
-        log(g, `💀 اغتال ${mafiaRoleName(role)} اللاعب ${target.name} — وكُشفت كروته.`);
-      }
-    };
-
-    applyDirectAttempt('spy', spyTargetId);
-    applyDirectAttempt('sniper', sniperTargetId);
-    finishMafiaNight(g);
-    return;
-  }
-
-  // لا يوجد دكتور في اللعبة (لم يُوزّع أو قُتل) ⟵ مبارزة نرد لكل محاولة اغتيال
-  m.duels = [];
-  if (spyTargetId && spyAttackerId) {
-    m.duels.push({ role: 'spy', attackerId: spyAttackerId, targetId: spyTargetId });
-  }
-  if (sniperTargetId && sniper) {
-    m.duels.push({ role: 'sniper', attackerId: sniper.id, targetId: sniperTargetId });
-  }
-  m.duelIdx = 0;
-  startNextMafiaDuel(g);
-}
-
-export function startNextMafiaDuel(g) {
-  const m = g.mafia;
-  if (!m) return;
-  while (m.duelIdx < m.duels.length) {
-    const d = m.duels[m.duelIdx++];
-    const target = g.players.find(x => x.id === d.targetId);
-    const attacker = g.players.find(x => x.id === d.attackerId);
-    if (target && target.status !== 'dead' && target.status !== 'out' && attacker) {
-      startRollOff(g, 'mafia_kill', attacker.id, target.id, {
-        card: 'mafia_kill',
-        mafiaRole: d.role,
-      });
-      return;
-    }
-  }
-  finishMafiaNight(g);
-}
-
-export function finishMafiaNight(g) {
-  const m = g.mafia;
-  g.pending = null;
-  if (checkMafiaWinOnly(g)) {
-    g.mafiaReport = {
-      round: m?.round || g.round - 1,
-      voteOutcome: m?.voteOutcome || null,
-      nightOutcomes: m?.nightOutcomes || [],
-      spiesDefeated: false,
-      at: Date.now(),
-    };
-    g.mafia = null;
-    return;
-  }
-  const spies = aliveSpies(g);
-  if (spies.length === 0 && !g.mafiaResolved) {
-    g.mafiaResolved = true;
-    log(g, '🎉 تم كشف وقتل الجاسوس! تُستكمل اللعبة بشكل طبيعي الآن دون جلسات مافيا.');
-  }
-  g.mafiaReport = {
-    round: m?.round || g.round - 1,
-    voteOutcome: m?.voteOutcome || null,
-    nightOutcomes: m?.nightOutcomes || [],
-    spiesDefeated: !!g.mafiaResolved,
-    at: Date.now(),
-  };
-  g.mafia = null;
-  if (alive(g).length <= 1) {
-    g.phase = PHASE.OVER;
-    g.winner = alive(g)[0]?.id || null;
-    return;
-  }
-  advanceToNextTurnPlayer(g, true);
-}
-
-function buildMafiaVoteTally(g, m) {
-  const lv = liveVoters(g, m);
-  const totalVoters = lv.length;
-  const counts = {};
-  for (const id of lv) counts[id] = 0;
-  let abstainCount = 0;
-  for (const id of lv) {
-    const v = m.votes[id];
-    if (!v || v === 'abstain') abstainCount++;
-    else if (counts[v] != null) counts[v]++;
-  }
-  const candidates = lv.map(id => {
-    const p = g.players.find(x => x.id === id);
-    const votes = counts[id] || 0;
-    const pct = totalVoters ? Math.round((votes / totalVoters) * 100) : 0;
-    return { id, name: p?.name || '—', votes, pct };
-  }).sort((a, b) => b.votes - a.votes);
-  return {
-    totalVoters,
-    abstainCount,
-    abstainPct: totalVoters ? Math.round((abstainCount / totalVoters) * 100) : 0,
-    candidates,
-  };
 }
 
 // ============================================================
@@ -1635,53 +1093,16 @@ export function viewFor(g, pid) {
   if (meAlive && g.pending && (g.pending.playerId === pid ||
       (g.pending.type === 'vote' && g.pending.voters?.includes(pid)) ||
       (g.pending.type === 'roll_off' && g.pending.waiting?.includes(pid)))) {
-    if (g.pending.type === 'roll_off' && g.pending.kind === 'mafia_kill' && pid === g.pending.bId) {
-      // إخفاء هوية المهاجم تماماً عن الضحية — يُخبر بنوع كرت المافيا فقط
-      const roleLabel = mafiaRoleName(g.pending.mafiaRole);
-      pendingView = {
-        ...g.pending,
-        aId: '__attacker__',
-        aName: roleLabel,
-        waiting: ['__attacker__', pid],
-        rolls: {
-          ...(g.pending.rolls?.[g.pending.aId] != null ? { __attacker__: g.pending.rolls[g.pending.aId] } : {}),
-          ...(g.pending.rolls?.[pid] != null ? { [pid]: g.pending.rolls[pid] } : {}),
-        },
-      };
-    } else {
-      pendingView = g.pending;
-    }
+    pendingView = g.pending;
   }
 
-  const m = g.mafia;
-  const mafiaView = m ? {
-    round: m.round,
-    voteStage: m.voteStage,
-    voters: liveVoters(g, m),
-    votedCount: liveVoters(g, m).filter(id => m.votes[id] != null).length,
-    myVote: m.votes[pid] ?? null,
-    myConfirmed: !!m.confirmed[pid],
-    myRevoting: !!m.revoting[pid],
-    confirmedCount: liveVoters(g, m).filter(id => m.confirmed[id]).length,
-    tally: m.voteStage === 'review' ? buildMafiaVoteTally(g, m) : null,
-    voteOutcome: m.voteOutcome || null,
-    nightDone: g.phase === PHASE.MAFIA_NIGHT ? !!m.nightActions[pid] : false,
-    detectiveResult: me?.mafiaRole === 'detective' ? (m.detectiveResult || null) : null,
-  } : null;
-
   return {
-    code: g.code, mode: g.mode || 'classic', mafiaStartRound: g.mafiaStartRound || 1,
+    code: g.code,
+    createdAt: g.createdAt,
     phase: g.phase, round: g.round, log: g.log.slice(-25),
     qaLog: (g.qaLog || []).slice(-40),
     turnPlayerId: g.order[g.turnIdx] || null, dice: g.dice, moveBudget: g.moveBudget,
     extras: g.extras, winner: g.winner,
-    mafiaResolved: !!g.mafiaResolved,
-    mafiaWin: !!g.mafiaWin,
-    mafiaWinners: g.phase === PHASE.OVER ? (g.mafiaWinners || null) : null,
-    mafiaInProgress: !!m,
-    mafia: mafiaView,
-    mafiaReport: g.mafiaReport || null,
-    spyRevealAlert: g.mode === 'mafia' ? (g.spyRevealAlert || null) : null,
     solution: g.phase === PHASE.OVER ? g.solution : null,
     pending: pendingView,
     endAfterRound: g.endAfterRound || null,
@@ -1697,10 +1118,7 @@ export function viewFor(g, pid) {
     } : null,
     finalScores: g.phase === PHASE.OVER ? (g.finalScores || null) : null,
     revealAt: g.revealAt || null,
-    elimination: g.elimination ? {
-      ...g.elimination,
-      mafiaRole: g.players.find(x => x.id === g.elimination.id)?.mafiaRole || null,
-    } : null,
+    elimination: g.elimination || null,
     bodyMoved: g.bodyMoved || null,
     question: g.question ? {
       askerId: g.question.askerId, place: g.question.place, items: g.question.items || null,
@@ -1725,11 +1143,6 @@ export function viewFor(g, pid) {
       notice: me.notice || null,
       atAboTayeb: me.pos === M.ABO_TAYEB,
       blockedAccuse: me.blockedAccuse >= g.round,
-      mafiaRole: g.mode === 'mafia' ? (me.mafiaRole || null) : null,
-      mafiaPrivateMsg: me.mafiaPrivateMsg || null,
-      mafiaInspects: me.mafiaRole === 'detective' ? (me.mafiaInspects || []) : [],
-      spyReveal: g.mode === 'mafia' ? (me.spyReveal || null) : null,
-      spyReveals: g.mode === 'mafia' ? (me.spyReveals || []) : [],
       reachable: g.phase === PHASE.MOVE && g.order[g.turnIdx] === pid
         ? [...M.reachable(me.pos, g.moveBudget, me.status === 'farari').keys()] : [],
     } : null,
@@ -1739,126 +1152,6 @@ export function viewFor(g, pid) {
       isHost: p.isHost, orderRoll: p.orderRoll, notesReady: p.notesReady,
       handCount: p.hand.length, heldCount: p.heldCards.length,
       hand: (p.revealed || g.phase === PHASE.OVER) ? p.hand : null,
-      mafiaRole: (g.mode === 'mafia' && (p.revealed || g.phase === PHASE.OVER)) ? (p.mafiaRole || null) : null,
     })),
   };
-}
-
-// ============================================================
-//  أدوات الطور المحلي (جهاز واحد، بلا إنترنت)
-//  ------------------------------------------------------------
-//  هذه الدوال لا يستدعيها السيرفر إطلاقاً؛ يستعملها فقط مشغّل
-//  اللعب المحلي في المتصفح (public/local/local.js) حين يريد
-//  اللاعبون تشغيل بعض عناصر اللعبة واقعياً وبعضها على الجهاز:
-//   • rollDiceManual  — نرد واقعي: تُدخَل قيمتا النرد يدوياً.
-//   • setStarter      — تحديد الدور واقعياً: اختيار من يبدأ بلا رمي على الجهاز.
-//   • askDirect       — خريطة واقعية: السؤال عن مكان دون دخول بابه على الخريطة.
-//   • askOpen/recordOpenAnswer — كروت واقعية: سؤال وجواب بلا معرفة أيادي اللاعبين.
-// ============================================================
-
-/** رمية نرد واقعية: اللاعب أدخل القيمتين بنفسه (1–6). */
-export function rollDiceManual(g, pid, d1, d2) {
-  if (g.phase === PHASE.FINAL) return { err: 'التوقع النهائي جارٍ' };
-  const p = cur(g);
-  if (!p || p.id !== pid || g.phase !== PHASE.ROLL) return { err: 'ليس دورك' };
-  if (p.status === 'muabbad') return { err: 'أنت محكوم بالمؤبد — لا يمكنك التنقل' };
-  const ok = n => Number.isInteger(n) && n >= 1 && n <= 6;
-  if (!ok(d1) || !ok(d2)) return { err: 'قيمة كل نرد من 1 إلى 6' };
-  return applyDice(g, p, [d1, d2]);
-}
-
-/**
- * تحديد الدور واقعياً (دون رمي نرد على الجهاز): يُختار صاحب أكبر
- * مجموع، ويكمل الدور بترتيب الجلوس عكس عقارب الساعة منه.
- */
-export function setStarter(g, pid) {
-  if (g.phase !== PHASE.ORDER) return { err: 'انتهى طور تحديد الدور' };
-  const seat = g.players.map(x => x.id);
-  const i0 = seat.indexOf(pid);
-  if (i0 < 0) return { err: 'لاعب غير موجود' };
-  g.order = [...seat.slice(i0), ...seat.slice(0, i0)];
-  g.turnIdx = 0;
-  g.phase = PHASE.ROLL;
-  const p = g.players[i0];
-  log(g, `${p.name} يبدأ اللعب كـ"المستجوب" (حسب رميتكم الواقعية).`);
-  return { ok: true };
-}
-
-/**
- * سؤال مع خريطة واقعية (الخريطة غير مفعّلة على الجهاز): اللاعب الواقف
- * في دوره يختار المكان الذي دخله واقعياً ويطرح سؤاله مباشرة، دون أن
- * يكون قد دخل باب المكان على خريطة الجهاز.
- */
-export function askDirect(g, pid, character, weapon, place) {
-  const p = cur(g);
-  if (!p || p.id !== pid) return { err: 'ليس دورك' };
-  if (![PHASE.ROLL, PHASE.MOVE, PHASE.ASK].includes(g.phase)) return { err: 'لا يمكنك السؤال الآن' };
-  if (p.status !== 'active' && p.status !== 'farari') return { err: 'لا يمكنك السؤال الآن' };
-  if (!PLACES.find(x => x.id === place)) return { err: 'مكان غير صالح' };
-  g.phase = PHASE.ASK;
-  g.question = { askerId: pid, place, character: null, weapon: null };
-  return ask(g, pid, character, weapon);
-}
-
-/** إلغاء سؤالٍ قبل طرحه (خريطة واقعية) والعودة لقائمة إجراءات الدور */
-export function cancelDirectAsk(g, pid) {
-  const p = cur(g);
-  if (!p || p.id !== pid || g.phase !== PHASE.ASK) return { err: 'لا شيء لإلغائه' };
-  if (g.question?.character || g.question?.weapon) return { err: 'طُرح السؤال بالفعل' };
-  log(g, `${p.name} عدل عن طرح السؤال.`);
-  g.question = null;
-  g.phase = PHASE.ROLL;
-  return { ok: true };
-}
-
-/**
- * سؤال مع كروت واقعية (توزيع الكروت غير مفعّل على الجهاز): لا يعرف
- * المحرك أيادي اللاعبين، فيكتفي بتسجيل السؤال، ويُترك تحديد المجيب
- * والكرت المكشوف للاعبين أنفسهم (انظر recordOpenAnswer).
- */
-export function askOpen(g, pid, character, weapon, place) {
-  const p = cur(g);
-  if (!p || p.id !== pid) return { err: 'ليس دورك' };
-  if (![PHASE.ROLL, PHASE.MOVE, PHASE.ASK].includes(g.phase)) return { err: 'لا يمكنك السؤال الآن' };
-  if (p.status !== 'active' && p.status !== 'farari') return { err: 'لا يمكنك السؤال الآن' };
-  if (!PLACES.find(x => x.id === place)) return { err: 'مكان غير صالح' };
-  if (!CHARACTERS.find(x => x.id === character) || !WEAPONS.find(x => x.id === weapon))
-    return { err: 'اختر شخصية وسلاحاً' };
-  const items = [character, weapon, place];
-  g.question = {
-    askerId: pid, place, character, weapon, items,
-    queue: [], idx: 0, answerer: null, answer: null, askedAt: Date.now(), passed: [],
-    open: true,           // سؤال «بأيادٍ واقعية» — لا جولة إجابة آلية
-  };
-  g.phase = PHASE.ANSWER;
-  logQA(g, `❓ ${p.name} سأل عن: ${items.map(nameOf).join(' + ')}`);
-  return { ok: true };
-}
-
-/**
- * تسجيل نتيجة سؤال «بأيادٍ واقعية» بعد أن أجاب اللاعبون وجهياً:
- *  - byId = null: لا أحد يملك أياً من العناصر.
- *  - byId: من كشف كرتاً للسائل. وcardId (اختياري) يسجّل الكرت الذي
- *    كُشف فعلاً ليظهر في «ما كُشف لك» عند السائل وفي محضره تلقائياً.
- */
-export function recordOpenAnswer(g, byId = null, cardId = null) {
-  const q = g.question;
-  if (!q || !q.open || g.phase !== PHASE.ANSWER) return { err: 'لا يوجد سؤال مفتوح' };
-  if (q.answer || q.done) return { err: 'سُجّلت الإجابة بالفعل' };
-  const asker = g.players.find(x => x.id === q.askerId);
-  q.done = true;
-  if (!byId) {
-    q.passed = alive(g).filter(x => x.id !== q.askerId).map(x => x.name);
-    logQA(g, '❗ لا يوجد إجابة على السؤال!');
-    toNotes(g);
-    return { ok: true, noAnswer: true };
-  }
-  const by = g.players.find(x => x.id === byId);
-  if (!by || by.id === q.askerId) return { err: 'اختر لاعباً آخر' };
-  q.passed = [];
-  q.answer = { by: byId, card: cardId || null };
-  if (cardId) reveal(g, asker, cardId, by.name, 'إجابة');
-  logQA(g, `✅ ${by.name} كشف كرتاً لـ${asker.name}.`);
-  toNotes(g);
-  return { ok: true };
 }

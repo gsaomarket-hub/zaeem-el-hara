@@ -109,53 +109,8 @@ export const HELP_CARDS = [
   { key: 'nazmiyya',  name: 'نظمية',        copies: 2, hold: true,
     img: 'assets/help/nazmiyya.jpg',
     text: 'اختر لاعباً تعتقد أنه كشف الجريمة، ويُحجب عنه خيار "كشف الجريمة" لمدة جولة كاملة.' },
-  { key: 'kashf_jasous', name: 'كشف الجاسوس', copies: 3, hold: false, mafiaOnly: true,
-    img: 'assets/help/kashf_jasous.png',
-    text: 'تقوم بكشف الكرت لبقية اللاعبين، ويُكشف لك وحدك من هو اللاعب الذي يحمل كرت الجاسوس (في طور المافيا فقط).' },
 ];
 
 export const CATEGORIES = { character: 'الشخصية', weapon: 'السلاح', place: 'المكان' };
 
-// ============================================================
-//  كروت طور «مافيا زعيم الحارة»
-// ============================================================
-export const MAFIA_CARD_BACK = 'assets/mafia/back.png';
-
-export const MAFIA_CARDS = [
-  {
-    key: 'spy',
-    name: 'الجاسوس',
-    img: 'assets/mafia/spy.png',
-    team: 'mafia',
-    text: 'يحاول منع اللاعبين من كشف الجريمة، وفي كل جولة له محاولة لقتل لاعب وإخراجه من اللعبة. يفوز إذا قُضي على بقية اللاعبين.',
-  },
-  {
-    key: 'sniper',
-    name: 'قناص الصالحين',
-    img: 'assets/mafia/sniper.png',
-    team: 'good',
-    text: 'مواطن صالح، ولديه في كل جولة فرصة لمحاولة قتل من يشكّ أنه الجاسوس.',
-  },
-  {
-    key: 'detective',
-    name: 'المحقق',
-    img: 'assets/mafia/detective.png',
-    team: 'good',
-    text: 'يحق له في كل جلسة السؤال عن أي لاعب إن كان جاسوساً أم لا، ويُكشف له كرت المافيا الخاص بذلك اللاعب.',
-  },
-  {
-    key: 'doctor',
-    name: 'الدكتور',
-    img: 'assets/mafia/doctor.png',
-    team: 'good',
-    text: 'له في كل جولة الحق في اختيار لاعب ليحميه من محاولة الاغتيال (من الجاسوس أو قناص الصالحين).',
-  },
-  {
-    key: 'citizen',
-    name: 'مواطن صالح',
-    img: 'assets/mafia/citizen.png',
-    team: 'good',
-    text: 'كرت بلا خواص — مواطن صالح يشارك في التصويت وكشف الجريمة.',
-  },
-];
 

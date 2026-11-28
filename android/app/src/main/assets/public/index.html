@@ -35,121 +35,12 @@
     <p class="tag">من يكشف الجريمة… يحكم الحارة</p>
     <input id="name" class="fld" placeholder="اسمك" maxlength="14">
     <button id="btn-create" class="btn big">إنشاء لعبة جديدة</button>
-    <button id="btn-create-mafia" class="btn big mafiamode">🎭 مافيا زعيم الحارة — لعبة جديدة</button>
-    <button id="btn-resume" class="btn big resume-btn">العودة للغرفة السابقة ↩️</button>
+    <button id="btn-resume" class="btn big resume-btn" hidden>العودة للغرفة السابقة ↩️</button>
     <div class="or">أو</div>
     <input id="code" class="fld code" placeholder="رمز الغرفة" maxlength="5">
     <button id="btn-join" class="btn big alt">الانضمام للعبة</button>
-    <div class="or">أو العبوا على هذا الجهاز — بلا إنترنت</div>
-    <button id="btn-local" class="btn big localmode">🎮 لعب محلي — جهاز واحد</button>
-    <div id="local-saved" class="local-saved" hidden></div>
     <button id="btn-rules" class="btn ghost">قوانين اللعبة</button>
   </div>
-</section>
-
-<!-- ============ الطور المحلي: إعداد اللعبة (جهاز واحد) ============ -->
-<section id="scr-local-setup" class="screen">
-  <div class="pane">
-    <h2>🎮 لعب محلي — جهاز واحد</h2>
-    <p class="hint">يلعب الجميع على هذا الجهاز بالتناوب، دون إنترنت.<br>يناول كل لاعب الجهاز لمن بعده، والكروت تبقى سرّية.</p>
-
-    <div class="cat-h">عدد اللاعبين</div>
-    <div class="stepper">
-      <button id="ls-minus" class="stp" title="أقل">−</button>
-      <span id="ls-count">4</span>
-      <button id="ls-plus" class="stp" title="أكثر">＋</button>
-    </div>
-    <p class="hint">من 3 إلى 9 لاعبين</p>
-
-    <div class="cat-h">ماذا تريدون أن تلعبوه على الجهاز؟</div>
-    <p class="hint">اختاروا خياراً واحداً أو أكثر — وما لم تختاروه تلعبونه واقعياً.</p>
-    <div id="ls-feats" class="feats"></div>
-    <p class="hint warn" id="ls-need" hidden>💡 تم اختيار كروت المساعدة أو كشف الجريمة دون توزيع الكروت — سيُدخل كل لاعب كروته الحقيقية التي بيده يدوياً عند البدء، ثم الكروت الملغية.</p>
-
-    <button id="ls-next" class="btn big">التالي ⬅</button>
-    <button id="ls-back" class="btn ghost">رجوع للرئيسية</button>
-  </div>
-</section>
-
-<!-- ============ الطور المحلي: كتابة الأسماء بالتناوب ============ -->
-<section id="scr-local-names" class="screen">
-  <div class="pane">
-    <h2>أسماء اللاعبين ✍️</h2>
-    <p class="hint" id="ln-hint">اللاعب 1 من 4</p>
-    <p class="hint sub">اكتب اسمك، ثم اضغط الزر وناول الجهاز لمن بعدك ✋</p>
-    <input id="ln-name" class="fld" placeholder="اسم اللاعب" maxlength="14" autocomplete="off">
-    <div id="ln-chips" class="chips"></div>
-    <button id="ln-next" class="btn big">حفظ وناول الجهاز ✋</button>
-    <button id="ln-back" class="btn ghost">رجوع للإعدادات</button>
-  </div>
-</section>
-
-<!-- ============ الطور المحلي: إدخال الكروت يدوياً ============ -->
-<section id="scr-local-manual" class="screen">
-  <div class="pane">
-    <div id="lm-container"></div>
-  </div>
-</section>
-
-<!-- ============ الطور المحلي: تحديد من يبدأ ============ -->
-<section id="scr-local-order" class="screen">
-  <div class="pane">
-    <h2>من يبدأ؟ 🎲</h2>
-    <div id="lo-stage"></div>
-    <ul id="lo-list" class="plist"></ul>
-    <button id="lo-go" class="btn big" hidden>متابعة ⬅</button>
-    <button id="lo-back" class="btn ghost">رجوع</button>
-  </div>
-</section>
-
-<!-- ============ الطور المحلي: كشف الكروت الزائدة ============ -->
-<section id="scr-local-extras" class="screen">
-  <div class="pane">
-    <h2>الكروت الزائدة 👀</h2>
-    <p class="hint">هذه الكروت خارج الجريمة — مكشوفة للجميع.</p>
-    <div class="mscroll"><div id="le-grid" class="grid3"></div></div>
-    <button id="le-go" class="btn big alt">شطبناها كلها ✗ — ابدأ اللعب 🎮</button>
-  </div>
-</section>
-
-<!-- ============ الطور المحلي: شاشة اللعب ============ -->
-<section id="scr-local-game" class="screen">
-  <header class="topbar">
-    <span id="lg-round">الجولة 1</span>
-    <span id="lg-turn" class="turn"></span>
-    <button id="lg-sound" class="mini" title="الصوت">🔊</button>
-    <button id="lg-log" class="mini">السجل</button>
-    <button id="lg-menu" class="mini" title="القائمة">☰</button>
-  </header>
-
-  <div class="mapframe" id="lg-mapframe">
-    <svg id="lg-map" viewBox="0 0 15 13" preserveAspectRatio="xMidYMid meet"></svg>
-  </div>
-  <div class="zoomctl" id="lg-zoomctl">
-    <button id="lg-zout" title="تصغير">－</button>
-    <span id="lg-zlevel">100%</span>
-    <button id="lg-zin"  title="تكبير">＋</button>
-    <button id="lg-zfit" title="إعادة الضبط">⤢ ملء</button>
-  </div>
-
-  <div id="lg-nomap" class="nomap" hidden></div>
-
-  <div id="lg-dicebox" class="dice-row"></div>
-  <div id="lg-qbanner" class="qbanner" hidden></div>
-  <div id="lg-prompt" class="prompt"></div>
-
-  <div class="cards3" id="lg-myhand"></div>
-
-  <nav class="actbar2" id="lg-actions">
-    <button id="lg-roll"    class="btn act">ارمِ النرد 🎲</button>
-    <button id="lg-dicein"  class="btn act">سجّل رميتك 🎲</button>
-    <button id="lg-place"   class="btn act">دخلت مكاناً 🚪</button>
-    <button id="lg-drawhelp" class="btn act">سحبت كرت مساعدة 🎁</button>
-    <button id="lg-ask"     class="btn act" hidden disabled>طرح السؤال ❓</button>
-    <button id="lg-mahdar"  class="btn act alt">المحضر 📋</button>
-    <button id="lg-accuse"  class="btn act danger">كشف الجريمة 🔍</button>
-  </nav>
-  <div class="endbar"><button id="lg-end" class="btn ghost">إنهاء دوري ⏭️</button></div>
 </section>
 
 
@@ -158,8 +49,6 @@
   <div class="pane">
     <h2>غرفة الانتظار</h2>
     <div class="codebox">الرمز: <b id="lb-code">-----</b> <button id="btn-copy" class="mini">نسخ</button></div>
-    <div id="lb-modebar" class="modebar"></div>
-    <div id="lb-mafia-opts" class="mafia-opts" hidden></div>
     <ul id="lb-players" class="plist"></ul>
     <p class="hint">4 إلى 9 لاعبين. أرسل الرمز لأصدقائك.</p>
     <button id="btn-start" class="btn big">ابدأ اللعبة</button>
@@ -183,7 +72,6 @@
 <section id="scr-game" class="screen">
   <header class="topbar">
     <span id="g-round">الجولة 1</span>
-    <span id="g-mode" class="badge" hidden>🎭 مافيا</span>
     <span id="g-turn" class="turn"></span>
     <button id="btn-sound" class="mini" title="الصوت">🔊</button>
     <button id="btn-log" class="mini">السجل</button>
@@ -223,7 +111,6 @@
 <div id="toast" class="toast"></div>
 
 <script src="socket.io.min.js"></script>
-<script type="module" src="app.js?v=2026_11_14_mafia"></script>
-<script type="module" src="local/local.js?v=2026_11_14_mafia"></script>
+<script type="module" src="app.js?v=2026_11_28_trial"></script>
 </body>
 </html>

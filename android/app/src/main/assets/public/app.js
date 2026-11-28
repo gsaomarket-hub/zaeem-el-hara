@@ -1,4 +1,4 @@
-import { CHARACTERS, WEAPONS, PLACES, HELP_CARDS, CARD_BACKS, MAFIA_CARDS, MAFIA_CARD_BACK } from './shared/data.js';
+import { CHARACTERS, WEAPONS, PLACES, HELP_CARDS, CARD_BACKS } from './shared/data.js';
 import * as M from './shared/map.js';
 import { playSound, playSoundQueued, preloadSounds, unlockAudio, stopSounds,
          soundOn, soundVol, setSoundOn, setSoundVol,
@@ -15,8 +15,6 @@ let askDraftKey = null, needsStateBaseline = true;
 let answeredFor = null, shownAnswerFor = null;
 let finalSubmitted = null;
 let lastPhase = null, lastLogLen = 0, shownPending = null, mustAccuseShown = false, shownDrawn = null, spectatorShown = false, spectatorShownState = false, shownNotice = null, shownYellow = null, shownElim = null, shownBodyMoved = null;
-let shownMafiaRole = null, shownMafiaReport = null, shownMafiaPrivate = null, shownMafiaInspectCount = 0, mafiaModalSig = null, shownSpyReveal = null, shownSpyRevealAlert = null;
-const mafiaCard = r => MAFIA_CARDS.find(c => c.key === r);
 
 /* ---------------- شاشة البداية الافتتاحية (Splash Screen) السريعة والخفيفة ---------------- */
 let splashDismissed = false;
@@ -65,25 +63,66 @@ if (socket) {
   });
 }
 
-/* ---------------- جلسة اللاعب: تُحفظ محلياً لتبقى بعد تحديث الصفحة ---------------- */
+/* ---------------- جلسة اللاعب: تُحفظ محلياً خلال ساعة من إنشاء الغرفة ---------------- */
 const SES_KEY = 'zaeem.session';
-function getSes() { try { return JSON.parse(localStorage.getItem(SES_KEY)) || null; } catch { return null; } }
-function setSes(s) {
-  try { s ? localStorage.setItem(SES_KEY, JSON.stringify(s)) : localStorage.removeItem(SES_KEY); }
-  catch { /* وضع خاص بلا تخزين — الاستئناف غير متاح */ }
+const ROOM_TTL_MS = 60 * 60 * 1000; // ساعة واحدة
+let resumeExpireTimer = null;
+
+function sessionExpiresAt(s) {
+  if (!s) return 0;
+  if (Number.isFinite(Number(s.roomExpiresAt)) && Number(s.roomExpiresAt) > 0) return Number(s.roomExpiresAt);
+  if (Number.isFinite(Number(s.roomCreatedAt)) && Number(s.roomCreatedAt) > 0) return Number(s.roomCreatedAt) + ROOM_TTL_MS;
+  return 0;
 }
+
+function getSes() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SES_KEY)) || null;
+    if (!s || !s.code || !s.pid || !s.token) return null;
+    const exp = sessionExpiresAt(s);
+    if (!exp || Date.now() >= exp) {
+      localStorage.removeItem(SES_KEY);
+      return null;
+    }
+    return s;
+  } catch {
+    return null;
+  }
+}
+
+function setSes(s) {
+  try {
+    if (!s) {
+      localStorage.removeItem(SES_KEY);
+      return;
+    }
+    const createdAt = Number(s.roomCreatedAt) || Date.now();
+    const expiresAt = Number(s.roomExpiresAt) || (createdAt + ROOM_TTL_MS);
+    localStorage.setItem(SES_KEY, JSON.stringify({ ...s, roomCreatedAt: createdAt, roomExpiresAt: expiresAt }));
+  } catch { /* وضع خاص بلا تخزين — الاستئناف غير متاح */ }
+}
+
 function leaveToHome() { setSes(null); location.hash = ''; location.reload(); }
 
 function updateResumeBtn() {
+  clearTimeout(resumeExpireTimer);
+  resumeExpireTimer = null;
   const ses = getSes();
   const btn = $('#btn-resume');
   if (!btn) return;
   if (ses?.code && ses?.pid && ses?.token) {
+    btn.hidden = false;
     btn.innerHTML = `العودة للغرفة السابقة (<b>${esc(ses.code)}</b>) ↩️`;
     btn.classList.add('has-ses');
     btn.classList.remove('no-ses');
     if (ses.name && !$('#name').value) $('#name').value = ses.name;
+    const rem = Math.max(0, sessionExpiresAt(ses) - Date.now());
+    resumeExpireTimer = setTimeout(() => {
+      setSes(null);
+      updateResumeBtn();
+    }, Math.min(2147483647, rem + 25));
   } else {
+    btn.hidden = true;
     btn.innerHTML = `العودة للغرفة السابقة ↩️`;
     btn.classList.remove('has-ses');
     btn.classList.add('no-ses');
@@ -199,55 +238,167 @@ const cardHTML = (id, cls = '') =>
   `<div class="card ${cls}" data-id="${id}"><img src="${item(id).img}" alt=""><div class="cn">${item(id).name}</div></div>`;
 
 /* ---------------- الشاشة الرئيسية ---------------- */
-$('#btn-create').onclick = () => {
-  const n = $('#name').value.trim(); if (!n) return toast('اكتب اسمك أولاً');
-  modal(`<h3>اختر طور اللعبة</h3>
-    <p class="hint">حدد طريقة اللعب لهذه الغرفة (يمكن للمضيف تغييرها أيضاً داخل غرفة الانتظار):</p>
-    <div class="modepick">
-      <button class="modeopt" id="md-classic">
-        <span class="mi">🕵️</span>
-        <div>
-          <div class="mt">الطور العادي</div>
-          <div class="md">اللعبة الأصلية: تنقّل على الخريطة واسأل واكشف عناصر الجريمة قبل الجميع.</div>
-        </div>
-      </button>
-      <button class="modeopt" id="md-mafia">
-        <span class="mi">🎭</span>
-        <div>
-          <div class="mt">مافيا زعيم الحارة</div>
-          <div class="md">نفس اللعب الطبيعي مع كروت المافيا السرية (جاسوس، دكتور، محقق، قناص، مواطن)، تصويت ومحاولات اغتيال بعد كل جولة!</div>
-        </div>
-      </button>
-    </div>`, () => {
-      const startCreate = mode => {
-        closeModal();
-        socket.emit('create', { name: n, mode }, r => {
-          if (r?.err) return toast(r.err);
+async function fetchRoomAuthStatus() {
+  try {
+    if (typeof fetch !== 'function') return { configured: true };
+    const url = (BACKEND_URL || '') + '/api/room-auth/status';
+    const res = await fetch(url);
+    if (!res.ok) return { configured: true };
+    return await res.json();
+  } catch {
+    return { configured: true };
+  }
+}
+
+function openCreatePasswordModal(playerName, forceSetup = false) {
+  const showPrompt = () => {
+    modal(`<h3>🔐 إنشاء لعبة جديدة</h3>
+      <p class="hint">أدخل كلمة المرور لإنشاء غرفة جديدة:</p>
+      <input id="cp-pass" class="fld" type="password" placeholder="كلمة المرور" autocomplete="current-password">
+      <p id="cp-err" class="hint warn" hidden></p>
+      <button id="cp-go" class="btn big">إنشاء الغرفة</button>
+      <button id="cp-cancel" class="btn ghost">إلغاء</button>`, () => {
+      const inp = $('#cp-pass');
+      const errEl = $('#cp-err');
+      const goBtn = $('#cp-go');
+      const submit = () => {
+        const pw = inp.value;
+        if (!pw) {
+          errEl.textContent = 'أدخل كلمة المرور أولاً';
+          errEl.hidden = false;
+          inp.focus();
+          return;
+        }
+        errEl.hidden = true;
+        goBtn.disabled = true;
+        socket.emit('create', { name: playerName, password: pw }, r => {
+          goBtn.disabled = false;
+          if (r?.needsSetup) {
+            closeModal();
+            deferModal(() => openCreatePasswordModal(playerName, true), 140);
+            return;
+          }
+          if (r?.err) {
+            errEl.textContent = r.err;
+            errEl.hidden = false;
+            inp.value = '';
+            inp.focus();
+            toast(r.err);
+            return;
+          }
           if (r?.code) {
+            closeModal();
             myId = r.pid;
-            setSes({ code: r.code, pid: r.pid, token: r.token, name: n });
+            setSes({
+              code: r.code,
+              pid: r.pid,
+              token: r.token,
+              name: playerName,
+              roomCreatedAt: r.roomCreatedAt,
+              roomExpiresAt: r.roomExpiresAt,
+            });
             location.hash = r.code;
             updateResumeBtn();
           }
         });
       };
-      $('#md-classic').onclick = () => startCreate('classic');
-      $('#md-mafia').onclick = () => startCreate('mafia');
+      goBtn.onclick = submit;
+      inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } };
+      $('#cp-cancel').onclick = () => closeModal();
+      setTimeout(() => inp?.focus(), 40);
     });
-};
-const mafiaQuickBtn = $('#btn-create-mafia');
-if (mafiaQuickBtn) mafiaQuickBtn.onclick = () => {
-  const n = $('#name').value.trim(); if (!n) return toast('اكتب اسمك أولاً');
-  socket.emit('create', { name: n, mode: 'mafia' }, r => {
-    if (r?.err) return toast(r.err);
-    if (r?.code) {
-      myId = r.pid;
-      setSes({ code: r.code, pid: r.pid, token: r.token, name: n });
-      location.hash = r.code;
-      updateResumeBtn();
-    }
+  };
+
+  const showSetup = () => {
+    modal(`<h3>🔐 تعيين كلمة مرور إنشاء الغرف</h3>
+      <p class="hint">لم تُعيَّن كلمة مرور في إعدادات الخادم بعد. اختر كلمة مرور أولية لإنشاء الغرف (تُحفظ مشفّرة على الخادم):</p>
+      <input id="cp-pass" class="fld" type="password" placeholder="كلمة المرور (4 أحرف على الأقل)" autocomplete="new-password">
+      <input id="cp-pass2" class="fld" type="password" placeholder="تأكيد كلمة المرور" autocomplete="new-password">
+      <p id="cp-err" class="hint warn" hidden></p>
+      <button id="cp-setup" class="btn big">حفظ كلمة المرور وإنشاء الغرفة</button>
+      <button id="cp-cancel" class="btn ghost">إلغاء</button>`, () => {
+      const inp = $('#cp-pass');
+      const inp2 = $('#cp-pass2');
+      const errEl = $('#cp-err');
+      const btn = $('#cp-setup');
+      const submitSetup = async () => {
+        const pw = inp.value;
+        if (pw.length < 4) {
+          errEl.textContent = 'يجب أن تتكون كلمة المرور من 4 أحرف على الأقل';
+          errEl.hidden = false;
+          inp.focus();
+          return;
+        }
+        if (pw !== inp2.value) {
+          errEl.textContent = 'كلمتا المرور غير متطابقتين';
+          errEl.hidden = false;
+          inp2.focus();
+          return;
+        }
+        errEl.hidden = true;
+        btn.disabled = true;
+        try {
+          const url = (BACKEND_URL || '') + '/api/room-auth/setup';
+          const res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password: pw }),
+          });
+          const data = await res.json();
+          if (!res.ok && res.status !== 409) {
+            btn.disabled = false;
+            errEl.textContent = data?.err || 'تعذر حفظ كلمة المرور';
+            errEl.hidden = false;
+            return;
+          }
+          socket.emit('create', { name: playerName, password: pw }, r => {
+            btn.disabled = false;
+            if (r?.err) {
+              errEl.textContent = r.err;
+              errEl.hidden = false;
+              toast(r.err);
+              return;
+            }
+            if (r?.code) {
+              closeModal();
+              myId = r.pid;
+              setSes({
+                code: r.code,
+                pid: r.pid,
+                token: r.token,
+                name: playerName,
+                roomCreatedAt: r.roomCreatedAt,
+                roomExpiresAt: r.roomExpiresAt,
+              });
+              location.hash = r.code;
+              updateResumeBtn();
+            }
+          });
+        } catch {
+          btn.disabled = false;
+          errEl.textContent = 'تعذر الاتصال بالخادم';
+          errEl.hidden = false;
+        }
+      };
+      btn.onclick = submitSetup;
+      inp2.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); submitSetup(); } };
+      $('#cp-cancel').onclick = () => closeModal();
+      setTimeout(() => inp?.focus(), 40);
+    });
+  };
+
+  if (forceSetup) { showSetup(); return; }
+  fetchRoomAuthStatus().then(st => {
+    if (st && st.configured === false) showSetup();
+    else showPrompt();
   });
+}
+
+$('#btn-create').onclick = () => {
+  const n = $('#name').value.trim(); if (!n) return toast('اكتب اسمك أولاً');
+  openCreatePasswordModal(n);
 };
+
 $('#btn-join').onclick = () => {
   const n = $('#name').value.trim(), c = $('#code').value.toUpperCase().trim();
   if (!n) return toast('اكتب اسمك أولاً');
@@ -259,7 +410,14 @@ $('#btn-join').onclick = () => {
     if (r?.err) return toast(r.err);
     if (r?.code) {
       myId = r.pid;
-      setSes({ code: r.code, pid: r.pid, token: r.token, name: n });
+      setSes({
+        code: r.code,
+        pid: r.pid,
+        token: r.token,
+        name: n,
+        roomCreatedAt: r.roomCreatedAt,
+        roomExpiresAt: r.roomExpiresAt,
+      });
       location.hash = r.code;
       updateResumeBtn();
     }
@@ -268,18 +426,29 @@ $('#btn-join').onclick = () => {
 
 $('#btn-resume').onclick = () => {
   const ses = getSes();
-  const c = (ses?.code || $('#code').value || '').toUpperCase().trim();
+  const c = (ses?.code || '').toUpperCase().trim();
   const n = $('#name').value.trim() || ses?.name || 'لاعب';
   const pid = ses?.pid || null;
   const token = ses?.token || null;
 
-  if (!c || c.length < 4) {
-    return toast('لا توجد غرفة سابقة — أدخل رمز الغرفة أو أنشئ لعبة جديدة');
+  if (!c || c.length < 4 || !pid || !token) {
+    setSes(null);
+    updateResumeBtn();
+    return toast('انتهت صلاحية الغرفة السابقة أو لا توجد غرفة للعودة إليها');
   }
 
   $('#reconn').hidden = false;
   socket.emit('resume', { code: c, pid, token, name: n }, r => {
     if (r?.err) {
+      if (r.expired) {
+        $('#reconn').hidden = true;
+        setSes(null);
+        myId = null;
+        S = null;
+        updateResumeBtn();
+        show('scr-home');
+        return toast(r.err);
+      }
       // محاولة احتياطية: الانضمام بالاسم والهوية
       socket.emit('join', { code: c, name: n, pid, token }, r2 => {
         $('#reconn').hidden = true;
@@ -293,7 +462,14 @@ $('#btn-resume').onclick = () => {
         }
         if (r2?.code) {
           myId = r2.pid;
-          setSes({ code: r2.code, pid: r2.pid, token: r2.token, name: n });
+          setSes({
+            code: r2.code,
+            pid: r2.pid,
+            token: r2.token,
+            name: n,
+            roomCreatedAt: r2.roomCreatedAt,
+            roomExpiresAt: r2.roomExpiresAt,
+          });
           location.hash = r2.code;
           updateResumeBtn();
           toast('عُدت إلى اللعبة ✅');
@@ -301,9 +477,17 @@ $('#btn-resume').onclick = () => {
       });
       return;
     }
+    $('#reconn').hidden = true;
     if (r?.code) {
       myId = r.pid || pid;
-      setSes({ code: r.code, pid: myId, token: r.token || token, name: n });
+      setSes({
+        code: r.code,
+        pid: myId,
+        token: r.token || token,
+        name: n,
+        roomCreatedAt: r.roomCreatedAt || ses?.roomCreatedAt,
+        roomExpiresAt: r.roomExpiresAt || ses?.roomExpiresAt,
+      });
       location.hash = r.code;
       updateResumeBtn();
       toast('عُدت إلى اللعبة ✅');
@@ -334,14 +518,7 @@ $('#btn-rules').onclick = () => modal(`<h3>قوانين اللعبة</h3>
 
 <b style="color:#f0d67a">⚔️ مبارزة النرد:</b> في أبو ساطور وكروت التحدي، <b>يرمي كل لاعب نرده بنفسه</b>، ثم تُقارن النتيجتان (زوجي/فردي) وتُطبَّق قاعدة الكرت.<br><br>
 
-<b style="color:#f0d67a">🏆 كشف الجريمة:</b> في أي وقت. إن أصبت فزت بلقب زعيم الحارة، وإن أخطأت خرجت من اللعبة وكُشفت كروتك للجميع وصرت متفرّجاً.<br><br>
-
-<b style="color:#f0d67a">🎭 طور مافيا زعيم الحارة:</b><br>
-• يحصل كل لاعب على كرت مافيا سرّي إضافي: <b>الجاسوس</b> (100% في اللعبة، وقد يوجد جاسوس ثانٍ عند أكثر من 5 لاعبين)، <b>الدكتور</b>، <b>المحقق</b>، <b>قناص الصالحين</b>، أو <b>مواطن صالح</b>.<br>
-• بعد إكمال عدد الجولات المحدد في الإعدادات تبدأ أول <b>جلسة مافيا</b> (ثم بعد كل جولة تالية): تصويت جماعي (مع إمكانية الامتناع أو إعادة التصويت أو التأكيد)، ثم ينفّذ الجاسوس والدكتور والمحقق والقناص قدراتهم.<br>
-• عند غياب الدكتور (لم يُوزّع أو قُتل) تجري أي محاولة اغتيال عبر <b>مبارزة نرد</b> (تشابه الزوجي/الفردي يقتل الضحية).<br>
-• يُضاف لصندوق المساعدة في طور المافيا كرت <b>«كشف الجاسوس»</b> (3 نسخ): يكشف لصاحبه وحده حامل كرت الجاسوس، ويُشعر بقية اللاعبين بأنه سحبه.<br>
-• يفوز الجاسوس إذا قُضي على بقية اللاعبين، وإذا كُشف الجاسوس وقُتل تُكمل اللعبة بشكل طبيعي بدون جلسات مافيا.
+<b style="color:#f0d67a">🏆 كشف الجريمة:</b> في أي وقت. إن أصبت فزت بلقب زعيم الحارة، وإن أخطأت خرجت من اللعبة وكُشفت كروتك للجميع وصرت متفرّجاً.
 </div>`);
 
 if (location.hash.length === 6) $('#code').value = location.hash.slice(1);
@@ -359,13 +536,13 @@ function confirmLeaveRoom() {
         resetRoomPresentation();
         needsStateBaseline = true;
         if (socket) socket.emit('leaveRoom');
-        // نحتفظ بالجلسة في localStorage لكي يتمكن اللاعب/المضيف من العودة متى شاء
+        // نحتفظ بالجلسة في localStorage لكي يتمكن اللاعب/المضيف من العودة خلال الساعة الأولى
         myId = null;
         S = null;
         location.hash = '';
         updateResumeBtn();
         show('scr-home');
-        toast('تمت مغادرة الغرفة — يمكنك العودة إليها في أي وقت');
+        toast('تمت مغادرة الغرفة — يمكنك العودة إليها خلال ساعة من إنشائها');
       };
       $('#cf-leave-no').onclick = () => closeModal();
     });
@@ -747,13 +924,6 @@ function resetRoomPresentation(st = null) {
   shownYellow = st?.me?.lastYellow?.at ?? null;
   shownElim = st?.elimination?.at ?? null;
   shownBodyMoved = st?.bodyMoved?.at ?? null;
-  shownMafiaRole = (st?.me?.mafiaRole && !['lobby', 'order'].includes(st?.phase)) ? st.code : null;
-  shownMafiaReport = st?.mafiaReport?.at ?? null;
-  shownMafiaPrivate = st?.me?.mafiaPrivateMsg?.at ?? null;
-  shownMafiaInspectCount = st?.me?.mafiaInspects?.length || 0;
-  shownSpyReveal = st?.me?.spyReveal?.at ?? null;
-  shownSpyRevealAlert = st?.spyRevealAlert?.at ?? null;
-  mafiaModalSig = null;
   shownPending = answeredFor = shownAnswerFor = finalSubmitted = null;
   mustAccuseShown = false;
   spectatorShown = ['dead', 'out'].includes(st?.me?.status);
@@ -1229,10 +1399,8 @@ function openPending(pd) {
     const myRoll   = pd.rolls[myId];
     const par = n => (n % 2 === 0 ? 'زوجي' : 'فردي');
 
-    const killRoleName = pd.mafiaRole === 'spy' ? 'الجاسوس' : 'قناص الصالحين';
-    const title = pd.kind === 'satour'     ? '⚔️ أبو ساطور'
-                : pd.kind === 'revenge'    ? '⚔️ الثأر'
-                : pd.kind === 'mafia_kill' ? '🗡️ محاولة اغتيال'
+    const title = pd.kind === 'satour'  ? '⚔️ أبو ساطور'
+                : pd.kind === 'revenge' ? '⚔️ الثأر'
                 : `🎲 ${pd.cardName}`;
     const desc  = pd.kind === 'satour'
         ? (iAmA ? `تحاول قتل <b style="color:#f0d67a">${esc(foeName)}</b>.<br>إن تشابه النردان (زوجي/فردي) يموت.`
@@ -1240,9 +1408,6 @@ function openPending(pd) {
       : pd.kind === 'revenge'
         ? (iAmA ? `تثأر من <b style="color:#f0d67a">${esc(foeName)}</b>.<br>إن تشابه النردان <b>يموت هو</b>، وإن اختلفا تموت أنت.`
                 : `<b style="color:#e88b7d">${esc(foeName)}</b> يثأر منك!<br>إن تشابه النردان <b>تموت أنت</b>، وإن اختلفا يموت هو.`)
-      : pd.kind === 'mafia_kill'
-        ? (iAmA ? `تحاول اغتيال <b style="color:#f0d67a">${esc(foeName)}</b> (${killRoleName}).<br>إن تشابه النردان (زوجي/فردي) يموت، وإن اختلفا ينجو.`
-                : `حاول <b style="color:#e88b7d">${killRoleName}</b> اغتيالك!<br>إن تشابه النردان (زوجي/فردي) تموت، وإن اختلفا تنجو.`)
         : (iAmA ? `تتحدّى <b style="color:#f0d67a">${esc(foeName)}</b>.<br>إن تشابه النردان يكشف لك كرت <b>${
               {place:'المكان',character:'الشخصية',weapon:'السلاح'}[pd.cat]}</b>.`
                 : `<b style="color:#f0d67a">${esc(foeName)}</b> يتحدّاك.<br>إن تشابه النردان تكشف له كرت <b>${
@@ -1422,6 +1587,7 @@ function useHeldCard(k) {
 // كشف مقابض للاختبار الآلي فقط (لا تؤثر على اللعب)
 if (typeof window !== 'undefined') {
   window.__dbg = { openPending, useHeldCard, openAccuse, openMahdar, openAsk, socket,
+                   updateResumeBtn, getSes,
                    get S() { return S; }, get myId() { return myId; } };
 }
 
@@ -1446,6 +1612,12 @@ if (socket) {
             toast(r.err);
           }
         });
+      } else {
+        resetRoomPresentation();
+        setSes(null); myId = null; S = null;
+        $('#reconn').hidden = true;
+        updateResumeBtn();
+        show('scr-home');
       }
     }
   });
@@ -1466,6 +1638,21 @@ if (socket) {
 
   socket.on('err', toast);
 
+  socket.on('roomExpired', d => {
+    resetRoomPresentation();
+    needsStateBaseline = true;
+    setSes(null);
+    myId = null;
+    S = null;
+    location.hash = '';
+    $('#reconn').hidden = true;
+    updateResumeBtn();
+    show('scr-home');
+    const msg = d?.msg || 'انتهت صلاحية هذه الغرفة (مرور 60 دقيقة على إنشائها) وتم حذفها.';
+    toast(msg);
+    modal(`<h3>⌛ انتهت صلاحية الغرفة</h3><p class="hint" style="color:#f4e7c4">${esc(msg)}</p>`);
+  });
+
   socket.on('bodyMoved', bm => {
     triggerBodyMovedAlert(bm);
   });
@@ -1476,6 +1663,17 @@ if (socket) {
     $('#reconn').hidden = true;
     const initial = needsStateBaseline || !S || S.code !== st.code || S.me?.id !== st.me.id;
     S = st;
+    if (st.createdAt) {
+      const ses = getSes();
+      if (ses && ses.code === st.code && (!ses.roomCreatedAt || ses.roomCreatedAt !== st.createdAt)) {
+        setSes({
+          ...ses,
+          roomCreatedAt: st.createdAt,
+          roomExpiresAt: st.expiresAt || (st.createdAt + ROOM_TTL_MS),
+        });
+        updateResumeBtn();
+      }
+    }
     if (initial) resetRoomPresentation(st);
     needsStateBaseline = false;
     render({ initial });
@@ -1513,248 +1711,12 @@ function triggerBodyMovedAlert(bm) {
   }
 }
 
-function openMyMafiaCard() {
-  const r = S?.me?.mafiaRole;
-  const mc = mafiaCard(r);
-  if (!mc) return;
-  const inspects = S.me?.mafiaInspects || [];
-  const inspectHTML = r === 'detective' && inspects.length
-    ? `<div class="mafia-inspect-list"><b style="color:#f0d67a">🔍 سجل تحقيقاتك:</b><br>`
-      + inspects.map(i => `• الجولة ${i.round}: <b>${esc(i.targetName)}</b> ← <b style="color:#9fd8ae">${mafiaCard(i.role)?.name || i.role}</b>`).join('<br>')
-      + `</div>`
-    : '';
-  const spyReveals = S.me?.spyReveals || [];
-  const spyRevealHTML = spyReveals.length
-    ? `<div class="mafia-inspect-list"><b style="color:#ff8f80">🕵️ نتائج كرت «كشف الجاسوس»:</b><br>`
-      + spyReveals.map(sr => {
-        const list = sr.spies || [];
-        const names = !list.length
-          ? 'لا يوجد جاسوس حي'
-          : list.map(s => s.isSelf ? `${esc(s.name)} (أنت)` : esc(s.name)).join(' و ');
-        return `• الجولة ${sr.round}: <b style="color:#ff8f80">${names}</b>`;
-      }).join('<br>')
-      + `</div>`
-    : '';
-  modal(`<h3>🎭 كرت المافيا الخاص بك</h3>
-    <div class="mafia-role-hero">
-      <img src="${mc.img}" alt="${mc.name}">
-      <div class="rn">${mc.name}</div>
-      <div class="rt">${mc.text}</div>
-    </div>
-    ${inspectHTML}
-    ${spyRevealHTML}
-    <p class="hint" style="color:#a68f68">هذا الكرت سرّي — لا يراه غيرك.</p>`);
-}
-
-function showMafiaModalInPlace(kind, html, init) {
-  if (modalOpen && lockedKind === kind) {
-    $('#m-body').innerHTML = html;
-    $('#modal').classList.add('open', 'locked');
-    if (typeof init === 'function') { try { init(); } catch (e) { console.error(e); } }
-    return;
-  }
-  if (modalOpen) {
-    modalOpen = false;
-    modalLocked = false;
-    lockedKind = null;
-  }
-  modal(html, init, { locked: true, kind });
-}
-
-function renderMafiaVoteModal() {
-  const Mf = S.mafia;
-  if (!Mf) return;
-  const spectator = S.me.status === 'dead' || S.me.status === 'out';
-  const voters = Mf.voters || [];
-  const pName = id => S.players.find(x => x.id === id)?.name || '—';
-
-  if (spectator) {
-    const tallyHtml = Mf.tally ? renderTallyHTML(Mf.tally) : '';
-    showMafiaModalInPlace('mafia_vote', `<h3>🎭 جلسة المافيا — التصويت</h3>
-      <p class="hint">أنت متفرّج — يصوّت اللاعبون الأحياء على من يشكون أنه الجاسوس.</p>
-      ${tallyHtml}
-      <p class="hint" style="color:#f0d67a">${Mf.voteStage === 'casting'
-        ? `صوّت ${Mf.votedCount} من ${voters.length}`
-        : `أكّد التصويت ${Mf.confirmedCount} من ${voters.length}`}</p>`);
-    return;
-  }
-
-  if (Mf.voteStage === 'casting' || Mf.myRevoting) {
-    const others = voters.filter(id => id !== myId);
-    const hasVoted = Mf.myVote != null;
-    const html = `<h3>${Mf.myRevoting ? '🔄 إعادة التصويت' : `🎭 جلسة المافيا (الجولة ${Mf.round})`}</h3>
-      <p class="hint">صوّت على اللاعب الذي تشكّ أنه الجاسوس، أو اختر الامتناع عن التصويت.</p>
-      <div class="grid3" style="grid-template-columns:1fr">
-        ${others.map(id => `<button class="btn${Mf.myVote === id ? ' alt' : ''}" data-mv="${id}">
-          ${esc(pName(id))}${Mf.myVote === id ? ' ✓' : ''}</button>`).join('')}
-        <button class="btn ${Mf.myVote === 'abstain' ? 'alt' : 'ghost'}" data-mv="abstain">
-          ${Mf.myRevoting ? '🚫 سحب الصوت / امتناع عن التصويت' : '🚫 امتناع عن التصويت'}${Mf.myVote === 'abstain' ? ' ✓' : ''}
-        </button>
-      </div>
-      <p class="hint" style="color:#f0d67a">${hasVoted
-        ? (Mf.myRevoting ? 'اختر تصويتك الجديد — تُعاد النسب فوراً.' : `✅ تم تسجيل صوتك — بانتظار البقية (${Mf.votedCount} من ${voters.length})`)
-        : `صوّت ${Mf.votedCount} من ${voters.length}`}</p>`;
-    showMafiaModalInPlace('mafia_vote', html, () => {
-      $('#m-body').querySelectorAll('[data-mv]').forEach(b =>
-        b.onclick = () => socket.emit('mafiaVote', b.dataset.mv));
-    });
-    return;
-  }
-
-  // voteStage === 'review'
-  const myChoiceLabel = Mf.myVote === 'abstain' ? 'امتناع عن التصويت' : esc(pName(Mf.myVote));
-  const html = `<h3>📊 نتيجة التصويت</h3>
-    <p class="hint">تصويتك الحالي: <b style="color:#f0d67a">${myChoiceLabel}</b></p>
-    ${renderTallyHTML(Mf.tally)}
-    <p class="hint" style="color:#9fd8ae">أكّد ${Mf.confirmedCount} من ${voters.length} لاعبين · عند تعادل أعلى الأصوات لا يُقتل أحد.</p>
-    <div class="mafia-btns">
-      ${Mf.myConfirmed
-        ? `<button class="btn alt" disabled>✅ أكّدت تصويتك (بانتظار البقية…)</button>`
-        : `<button class="btn" id="mv-confirm">تأكيد التصويت ✅</button>`}
-      <button class="btn ghost" id="mv-revote">🔄 إعادة التصويت (سحب أو تغيير صوتي)</button>
-    </div>`;
-  showMafiaModalInPlace('mafia_vote', html, () => {
-    const cf = $('#mv-confirm');
-    if (cf) cf.onclick = () => socket.emit('mafiaConfirmVote');
-    const rv = $('#mv-revote');
-    if (rv) rv.onclick = () => socket.emit('mafiaRevote');
-  });
-}
-
-function renderTallyHTML(tally) {
-  if (!tally) return '';
-  const topVotes = tally.candidates.length ? Math.max(...tally.candidates.map(c => c.votes)) : 0;
-  return `<div class="tally-list">
-    ${tally.candidates.map(c => `<div class="tally-row${topVotes > 0 && c.votes === topVotes ? ' lead' : ''}">
-      <div class="tally-top"><span>${esc(c.name)}</span><span class="pct">${c.votes} صوت (${c.pct}%)</span></div>
-      <div class="tally-bar"><div class="tally-fill" style="width:${c.pct}%"></div></div>
-    </div>`).join('')}
-    <div class="tally-row">
-      <div class="tally-top"><span>🚫 ممتنعون عن التصويت</span><span class="pct">${tally.abstainCount} (${tally.abstainPct}%)</span></div>
-      <div class="tally-bar"><div class="tally-fill" style="width:${tally.abstainPct}%;opacity:.55"></div></div>
-    </div>
-  </div>`;
-}
-
-function renderMafiaNightModal() {
-  const Mf = S.mafia;
-  if (!Mf) return;
-  const spectator = S.me.status === 'dead' || S.me.status === 'out';
-  const role = S.me.mafiaRole;
-  const mc = mafiaCard(role);
-  const living = S.players.filter(p => p.status !== 'dead' && p.status !== 'out');
-
-  const vo = Mf.voteOutcome;
-  const voteBanner = vo?.eliminatedName
-    ? `<p class="hint" style="color:#e88b7d;margin-bottom:8px">🗳️ أُقصي <b>${esc(vo.eliminatedName)}</b> بالتصويت — كان كرته: <b style="color:#f0d67a">${mafiaCard(vo.mafiaRole)?.name || vo.mafiaRole}</b></p>`
-    : vo?.tied
-      ? `<p class="hint" style="color:#a68f68;margin-bottom:8px">⚖️ تعادلت الأصوات في التصويت — لم يُقصى أحد.</p>`
-      : '';
-
-  if (spectator) {
-    showMafiaModalInPlace('mafia_night', `<h3>🌙 جلسة المافيا</h3>
-      ${voteBanner}
-      <p class="hint">أنت متفرّج — ينفّذ أصحاب الأدوار مهامهم الآن في الخفاء…</p>`);
-    return;
-  }
-
-  if (role === 'citizen') {
-    showMafiaModalInPlace('mafia_night', `<h3>🌙 الليل في الحارة</h3>
-      ${voteBanner}
-      <div class="mafia-role-hero">
-        <img src="${mc.img}" alt="${mc.name}">
-        <div class="rn">${mc.name}</div>
-      </div>
-      <p class="hint">أنت مواطن صالح — انتظر حتى يُنهي أصحاب الأدوار مهامهم في الخفاء…</p>`);
-    return;
-  }
-
-  if (Mf.nightDone) {
-    let extra = '';
-    if (role === 'detective' && Mf.detectiveResult) {
-      const dr = Mf.detectiveResult;
-      const dmc = mafiaCard(dr.role);
-      extra = `<div class="mafia-role-hero">
-        <img src="${dmc?.img || MAFIA_CARD_BACK}" alt="">
-        <div class="rn">🔍 ${esc(dr.targetName)} ← ${dmc?.name || dr.role}</div>
-        <div class="rt">${dr.role === 'spy' ? '⚠️ هذا اللاعب جاسوس!' : '✅ هذا اللاعب ليس جاسوساً.'}</div>
-      </div>`;
-    }
-    showMafiaModalInPlace('mafia_night', `<h3>🌙 نُفّذت مهمتك</h3>
-      ${extra}
-      <p class="hint" style="color:#9fd8ae">✅ تم تسجيل اختيارك — بانتظار بقية أصحاب الأدوار…</p>`);
-    return;
-  }
-
-  const targets = role === 'doctor' ? living : living.filter(p => p.id !== myId);
-  const titleMap = {
-    spy: '🔪 دور الجاسوس — محاولة الاغتيال',
-    doctor: '🩺 دور الدكتور — حماية لاعب',
-    detective: '🔍 دور المحقق — كشف هوية',
-    sniper: '🎯 دور قناص الصالحين — اصطياد الجاسوس',
-  };
-  const descMap = {
-    spy: 'اختر لاعباً لمحاولة اغتياله وإخراجه من اللعبة، أو اختر عدم اغتيال أحد هذه الجولة. (إن كان هناك جاسوس ثانٍ فيجب أن تتفقا على نفس الخيار)',
-    doctor: 'اختر لاعباً لحمايته الليلة من محاولة الاغتيال (يمكنك حماية نفسك أيضاً).',
-    detective: 'اختر لاعباً لتسأل عنه ويُكشف لك كرت المافيا الخاص به.',
-    sniper: 'اختر لاعباً تشكّ أنه الجاسوس لمحاولة اغتياله، أو اختر عدم اغتيال أحد هذه الجولة.',
-  };
-
-  const html = `<h3>${titleMap[role] || '🌙 دور المافيا'}</h3>
-    ${voteBanner}
-    <p class="hint">${descMap[role] || ''}</p>
-    <div class="grid3" style="grid-template-columns:1fr">
-      ${targets.map(p => `<button class="btn" data-mn="${p.id}">${esc(p.name)}${p.id === myId ? ' (أنت)' : ''}</button>`).join('')}
-      ${(role === 'spy' || role === 'sniper') ? `<button class="btn ghost" id="mn-skip">🚫 عدم اغتيال أحد</button>` : ''}
-    </div>`;
-  showMafiaModalInPlace('mafia_night', html, () => {
-    $('#m-body').querySelectorAll('[data-mn]').forEach(b =>
-      b.onclick = () => socket.emit('mafiaNightAction', { targetId: b.dataset.mn }));
-    const sk = $('#mn-skip');
-    if (sk) sk.onclick = () => socket.emit('mafiaNightAction', { skip: true });
-  });
-}
-
 function render({ initial = false } = {}) {
   if (!S) return;
   modalQueue = modalQueue.filter(([, , opts]) => !opts.isCurrent || opts.isCurrent());
   if (modalOpen && modalIsCurrent && !modalIsCurrent()) closeModal(true);
   if (S.phase === 'lobby') {
     show('scr-lobby'); $('#lb-code').textContent = S.code;
-    const isMafia = S.mode === 'mafia';
-    const mb = $('#lb-modebar');
-    if (mb) {
-      mb.innerHTML = `<span class="mtag">${isMafia ? '🎭 الطور: مافيا زعيم الحارة' : '🕵️ الطور: عادي'}</span>`
-        + (S.me?.isHost ? `<button class="mini" id="btn-toggle-mode">${isMafia ? 'تبديل للعادي' : 'تبديل للمافيا'}</button>` : '');
-      const tg = $('#btn-toggle-mode');
-      if (tg) tg.onclick = () => socket.emit('setMode', isMafia ? 'classic' : 'mafia');
-    }
-    const mo = $('#lb-mafia-opts');
-    if (mo) {
-      if (isMafia) {
-        const sr = Math.max(1, Math.min(10, Number(S.mafiaStartRound) || 1));
-        const roundLabel = sr === 1 ? 'جولة واحدة' : sr === 2 ? 'جولتين' : `${sr} جولات`;
-        mo.hidden = false;
-        mo.innerHTML = `<div class="mafia-opt-row">`
-          + `<span class="mafia-opt-lbl">🎭 تبدأ أول جلسة مافيا بعد:</span>`
-          + (S.me?.isHost
-              ? `<div class="mafia-opt-ctrl">`
-                + `<button class="mafia-stp" id="btn-mafia-round-dec" ${sr <= 1 ? 'disabled' : ''} title="أقل">−</button>`
-                + `<span class="mafia-opt-val" id="lb-mafia-round-val">${roundLabel}</span>`
-                + `<button class="mafia-stp" id="btn-mafia-round-inc" ${sr >= 10 ? 'disabled' : ''} title="أكثر">＋</button>`
-                + `</div>`
-              : `<span class="mafia-opt-val" id="lb-mafia-round-val">${roundLabel}</span>`)
-          + `</div>`
-          + `<div class="mafia-opt-hint">تُعقد أول جلسة مافيا بعد نهاية الجولة ${sr}، ثم بعد كل جولة تالية.</div>`;
-        const dec = $('#btn-mafia-round-dec');
-        const inc = $('#btn-mafia-round-inc');
-        if (dec) dec.onclick = () => { if (sr > 1) socket.emit('setMafiaStartRound', sr - 1); };
-        if (inc) inc.onclick = () => { if (sr < 10) socket.emit('setMafiaStartRound', sr + 1); };
-      } else {
-        mo.hidden = true;
-        mo.innerHTML = '';
-      }
-    }
     $('#lb-players').innerHTML = S.players.map(p =>
       `<li class="${p.connected ? '' : 'off'}"><span>${esc(p.name)}</span>${p.isHost ? '<span class="badge">المضيف</span>' : ''}</li>`).join('');
     $('#btn-start').style.display = S.me?.isHost ? '' : 'none';
@@ -1775,27 +1737,15 @@ function render({ initial = false } = {}) {
   soundCues(meTurn, { silent: initial });
 
   $('#g-round').textContent = 'الجولة ' + S.round;
-  const gm = $('#g-mode');
-  if (gm) gm.hidden = S.mode !== 'mafia';
-  $('#g-turn').textContent = S.phase === 'mafia_vote'
-    ? '🎭 جلسة المافيا — التصويت'
-    : S.phase === 'mafia_night'
-      ? '🌙 جلسة المافيا — المهام السرية'
-      : (meTurn ? '⭐ دورك — أنت المستجوب' : `دور: ${turnP?.name || '—'}`);
+  $('#g-turn').textContent = meTurn ? '⭐ دورك — أنت المستجوب' : `دور: ${turnP?.name || '—'}`;
   $('#dicebox').innerHTML = S.dice ? S.dice.map(d => `<div class="die">${d}</div>`).join('') : '';
 
   renderQuestionBanner();
   drawMap();
 
-  // كروتي + كروت المساعدة المحفوظة + كرت المافيا السري
-  const mc = S.mode === 'mafia' && S.me?.mafiaRole ? mafiaCard(S.me.mafiaRole) : null;
-  const mafiaCardHTML = mc
-    ? `<div class="card mafia-card" data-mafia-role="1" title="اضغط لعرض تفاصيل كرت المافيا">`
-      + `<img src="${mc.img}" alt="${mc.name}"><div class="cn">🎭 ${mc.name}</div></div>`
-    : '';
+  // كروتي + كروت المساعدة المحفوظة
   $('#myhand').innerHTML = (S.me?.hand || []).map(c => cardHTML(c)).join('')
-    + heldCardsHTML()
-    + mafiaCardHTML;
+    + heldCardsHTML();
   // فتح رزمة الكروت المحفوظة — لا تستعمل أي كرت مباشرة من الرزمة
   $('#myhand').querySelectorAll('.helpstack').forEach(el =>
     el.onclick = () => openHeldCards());
@@ -1804,16 +1754,12 @@ function render({ initial = false } = {}) {
     if (el.parentElement?.classList.contains('helpstack')) return;
     el.onclick = () => useHeldCard(el.dataset.help);
   });
-  $('#myhand').querySelectorAll('[data-mafia-role]').forEach(el => {
-    el.onclick = () => openMyMafiaCard();
-  });
 
   // الأزرار
   const spectator = S.me.status === 'out' || S.me.status === 'dead';
   const finalPhase = S.phase === 'final';
-  const mafiaPhase = S.phase === 'mafia_vote' || S.phase === 'mafia_night';
   const canRoll = meTurn && S.phase === 'roll' && S.me.status !== 'muabbad'
-                  && !spectator && !finalPhase && !mafiaPhase;
+                  && !spectator && !finalPhase;
   const canAsk = !!currentAskKey();
   $('#btn-ask').hidden = !canAsk;
   $('#btn-ask').disabled = !canAsk;
@@ -1822,7 +1768,7 @@ function render({ initial = false } = {}) {
   $('#btn-roll').classList.toggle('urgent', canRoll);
   $('#btn-roll').textContent = S.phase === 'move' && meTurn ? 'اختر وجهة على الخريطة' : 'ارمِ النرد';
   // في الطور النهائي: الزر يفتح شاشة التوقع لمن لم يسجّل بعد
-  $('#btn-accuse').disabled = ['lobby', 'order', 'over', 'mafia_vote', 'mafia_night'].includes(S.phase)
+  $('#btn-accuse').disabled = ['lobby', 'order', 'over'].includes(S.phase)
     || S.me.status === 'out' || S.me.status === 'dead'
     || (finalPhase ? (!S.final?.mine || S.final?.done) : S.me.blockedAccuse);
   if (finalPhase) $('#btn-accuse').textContent = 'التوقع النهائي 📝';
@@ -1833,7 +1779,7 @@ function render({ initial = false } = {}) {
   const myPending = !!S.pending && S.pending.playerId === myId;
   const iAsked    = S.question?.askerId === myId;
   const waited    = S.phase === 'notes' && (Date.now() - (S.revealAt || 0) > 8000);
-  const canEnd = !spectator && !finalPhase && !mafiaPhase
+  const canEnd = !spectator && !finalPhase
                  && !['lobby','order','over'].includes(S.phase)
                  && (meTurn || myPending || iAsked || waited);
   $('#btn-end').disabled = !canEnd;
@@ -1843,10 +1789,7 @@ function render({ initial = false } = {}) {
 
   // رسالة الحالة
   let msg = '';
-  if (S.phase === 'mafia_vote') msg = '🎭 جلسة المافيا — التصويت على المشتبه به…';
-  else if (S.phase === 'mafia_night') msg = '🌙 جلسة المافيا — ينفّذ أصحاب الأدوار مهامهم في الخفاء…';
-  else if (S.phase === 'help' && S.mafiaInProgress) msg = '🗡️ جلسة المافيا — جارٍ حسم محاولة الاغتيال…';
-  else if (S.phase === 'roll' && meTurn)
+  if (S.phase === 'roll' && meTurn)
     msg = 'ارمِ النرد للتحرك على الخريطة';
   else if (S.phase === 'move' && meTurn)
     msg = `تحرّك حتى ${S.moveBudget} خطوة — اضغط مربعاً أخضر، أو مربعك الأزرق للبقاء مكانك`;
@@ -1867,7 +1810,7 @@ function render({ initial = false } = {}) {
   if (spectator) msg = S.me.status === 'dead'
     ? '💀 قُتلت — أنت متفرّج الآن'
     : '👁️ خرجتَ من اللعبة — أنت متفرّج، تابع حتى النهاية';
-  if (S.me.status === 'farari' && !spectator && !finalPhase && !mafiaPhase && S.phase !== 'over') {
+  if (S.me.status === 'farari' && !spectator && !finalPhase && S.phase !== 'over') {
     msg = '🏃 أنت «فراري» — تتنقل في الطريق الترابي فقط. ' + msg;
   }
   if (S.phase === 'final') {
@@ -1879,109 +1822,6 @@ function render({ initial = false } = {}) {
   }
   else if (S.endAfterRound) msg = '⏳ قرّبت: تنتهي اللعبة بعد هذه الجولة — ' + msg;
   $('#prompt').textContent = msg;
-
-  // إغلاق نافذة المافيا عند الخروج من طور التصويت/الليل
-  if (!mafiaPhase && modalLocked && (lockedKind === 'mafia_vote' || lockedKind === 'mafia_night')) {
-    mafiaModalSig = null;
-    closeLocked();
-  }
-  if (S.phase === 'mafia_vote' && S.mafia) {
-    const sig = JSON.stringify({
-      p: S.phase, st: S.mafia.voteStage, vc: S.mafia.votedCount, mv: S.mafia.myVote,
-      mc: S.mafia.myConfirmed, mr: S.mafia.myRevoting, cc: S.mafia.confirmedCount,
-      tl: S.mafia.tally, sp: spectator,
-    });
-    if (sig !== mafiaModalSig || lockedKind !== 'mafia_vote') {
-      mafiaModalSig = sig;
-      renderMafiaVoteModal();
-    }
-  } else if (S.phase === 'mafia_night' && S.mafia) {
-    const sig = JSON.stringify({
-      p: S.phase, nd: S.mafia.nightDone, dr: S.mafia.detectiveResult,
-      sp: spectator, r: S.me.mafiaRole,
-    });
-    if (sig !== mafiaModalSig || lockedKind !== 'mafia_night') {
-      mafiaModalSig = sig;
-      renderMafiaNightModal();
-    }
-  }
-
-  // كشف كرت المافيا السري للاعب عند بداية اللعبة
-  if (S.mode === 'mafia' && S.me?.mafiaRole && shownMafiaRole !== S.code && !['lobby', 'order'].includes(S.phase)) {
-    shownMafiaRole = S.code;
-    openMyMafiaCard();
-  }
-
-  // نتيجة تحقيق المحقق (تُعرض حتى لو كان المحقق آخر من نفّذ مهمته)
-  const inspects = S.me?.mafiaInspects || [];
-  if (inspects.length > shownMafiaInspectCount) {
-    const latest = inspects[inspects.length - 1];
-    shownMafiaInspectCount = inspects.length;
-    if (S.phase !== 'mafia_night' && latest) {
-      const dmc = mafiaCard(latest.role);
-      modal(`<h3>🔍 نتيجة تحقيق المحقق</h3>
-        <div class="mafia-role-hero">
-          <img src="${dmc?.img || MAFIA_CARD_BACK}" alt="">
-          <div class="rn">${esc(latest.targetName)} ← ${dmc?.name || latest.role}</div>
-          <div class="rt">${latest.role === 'spy' ? '⚠️ هذا اللاعب جاسوس!' : '✅ هذا اللاعب ليس جاسوساً.'}</div>
-        </div>
-        <p class="hint" style="color:#a68f68">هذه النتيجة سرّية لك وحدك.</p>`);
-    }
-  }
-
-  // إشعار خاص (فشل تنسيق الجاسوسين، أو نجاة بحماية الدكتور، إلخ)
-  if (S.me?.mafiaPrivateMsg && S.me.mafiaPrivateMsg.at !== shownMafiaPrivate) {
-    shownMafiaPrivate = S.me.mafiaPrivateMsg.at;
-    const txt = S.me.mafiaPrivateMsg.text;
-    toast(txt);
-    modal(`<h3>🎭 إشعار سري</h3><p class="hint" style="font-size:15.5px;line-height:1.9;color:#f0d67a">${esc(txt)}</p>`);
-  }
-
-  // تقرير صباح المافيا (يشمل كروت كل من أُقصي في هذه الجلسة)
-  if (S.mafiaReport && S.mafiaReport.at !== shownMafiaReport) {
-    shownMafiaReport = S.mafiaReport.at;
-    const rp = S.mafiaReport;
-    const lines = [];
-    const revealedPlayers = [];
-    const pushRevealed = id => {
-      if (!id || id === myId || revealedPlayers.some(x => x.id === id)) return;
-      const pl = S.players.find(x => x.id === id);
-      if (pl?.hand) revealedPlayers.push(pl);
-    };
-    if (rp.voteOutcome?.eliminatedName) {
-      const rmc = mafiaCard(rp.voteOutcome.mafiaRole);
-      lines.push(`🗳️ أُقصي <b>${esc(rp.voteOutcome.eliminatedName)}</b> بالتصويت — كان كرته: <b style="color:#f0d67a">${rmc?.name || rp.voteOutcome.mafiaRole}</b>`);
-      pushRevealed(rp.voteOutcome.eliminatedId);
-    } else if (rp.voteOutcome?.tied) {
-      lines.push('⚖️ تعادلت الأصوات في التصويت — لم يُقصى أحد.');
-    }
-    const kills = (rp.nightOutcomes || []).filter(o => o.type === 'killed');
-    if (kills.length) {
-      for (const k of kills) {
-        const kmc = mafiaCard(k.mafiaRole);
-        const byTxt = k.role === 'spy' ? 'الجاسوس' : 'قناص الصالحين';
-        lines.push(`💀 اغتال <b>${byTxt}</b> اللاعب <b>${esc(k.targetName)}</b> — كان كرته: <b style="color:#f0d67a">${kmc?.name || k.mafiaRole}</b>`);
-        pushRevealed(k.targetId);
-      }
-    } else if (!rp.spiesDefeated) {
-      lines.push('🌅 أشرق الصباح ولم يُقتل أحد خلال الليل!');
-    }
-    if (rp.spiesDefeated) {
-      lines.push('<span style="color:#7fd99a">🎉 تم كشف وقتل الجاسوس! تستكمل اللعبة الآن بشكل طبيعي دون جلسات مافيا.</span>');
-    }
-    const revealedHTML = revealedPlayers.map(pl => {
-      const pmc = mafiaCard(pl.mafiaRole);
-      return `<div class="cat-h">بطاقات ${esc(pl.name)} المكشوفة (شُطبت من محضرك)</div>
-        <div class="grid3">${pl.hand.map(c => cardHTML(c, 'known')).join('')}${
-          pmc ? `<div class="card mafia-card"><img src="${pmc.img}" alt=""><div class="cn">🎭 ${pmc.name}</div></div>` : ''
-        }</div>`;
-    }).join('');
-    if (lines.length && S.phase !== 'over') {
-      modal(`<h3>🌅 نتائج جلسة المافيا (الجولة ${rp.round})</h3>
-        <div style="font-size:14.5px;line-height:2;color:#f4e7c4;text-align:center">${lines.join('<br>')}</div>
-        ${revealedHTML}`);
-    }
-  }
 
   // التوقع النهائي بعد كرت «قرّبت» — شاشة إجبارية لكل مطلوبٍ منه
   if (S.phase === 'final' && S.final?.mine) {
@@ -2067,50 +1907,6 @@ function render({ initial = false } = {}) {
     }
   }
 
-  // كرت «كشف الجاسوس»: يُكشف لصاحب الكرت وحده من يحمل كرت الجاسوس
-  if (S.me.spyReveal && S.me.spyReveal.at !== shownSpyReveal) {
-    shownSpyReveal = S.me.spyReveal.at;
-    const spies = S.me.spyReveal.spies || [];
-    const spyCard = mafiaCard('spy');
-    const otherSpies = spies.filter(s => !s.isSelf);
-    let msgHtml = '';
-    if (!spies.length) {
-      msgHtml = 'لا يوجد جاسوس حي حالياً — تم القضاء على جميع الجواسيس بالفعل.';
-    } else if (spies.length === 1 && spies[0].isSelf) {
-      msgHtml = 'أنت وحدك من يحمل كرت <b style="color:#ff8f80">الجاسوس</b>!';
-    } else if (spies.some(s => s.isSelf)) {
-      msgHtml = `أنت تحمل كرت الجاسوس، والجاسوس الآخر هو:<br><b style="color:#ff8f80;font-size:19px">${otherSpies.map(s => esc(s.name)).join(' و ')}</b>`;
-    } else if (spies.length === 1) {
-      msgHtml = `اللاعب الذي يحمل كرت الجاسوس هو:<br><b style="color:#ff8f80;font-size:19px">${esc(spies[0].name)}</b>`;
-    } else {
-      msgHtml = `اللاعبون الذين يحملون كرت الجاسوس هم:<br><b style="color:#ff8f80;font-size:18px">${spies.map(s => esc(s.name)).join(' و ')}</b>`;
-    }
-    modal(`<h3>🕵️ كشف الجاسوس</h3>
-      <div class="mafia-role-hero">
-        ${spyCard ? `<img src="${spyCard.img}" alt="${spyCard.name}">` : ''}
-        <div class="rn" style="color:#ff8f80">${spies.length > 1 ? 'الجاسوسان' : 'الجاسوس'}</div>
-      </div>
-      <p class="hint" style="font-size:15.5px;line-height:1.9;color:#f4e7c4">${msgHtml}</p>
-      <p class="hint" style="color:#9fd8ae;font-size:13px">هذه المعلومة سرّية لك وحدك — ويمكنك مراجعتها لاحقاً من بطاقة المافيا الخاصة بك.<br>تم إشعار بقية اللاعبين بأنك سحبت كرت «كشف الجاسوس».</p>`,
-      () => playSound('reveal'));
-  }
-
-  // إشعار عام لبقية اللاعبين عند سحب كرت «كشف الجاسوس» (دون كشف هوية الجاسوس)
-  if (S.spyRevealAlert && S.spyRevealAlert.at !== shownSpyRevealAlert) {
-    shownSpyRevealAlert = S.spyRevealAlert.at;
-    const sa = S.spyRevealAlert;
-    if (sa.byId !== myId) {
-      modal(`<h3>🕵️ كشف الجاسوس!</h3>
-        <div class="helpcard">
-          <img src="assets/help/kashf_jasous.png" alt="كشف الجاسوس">
-          <p>سحب <b style="color:#f0d67a">${esc(sa.byName)}</b> كرت <b>«كشف الجاسوس»</b>، وكُشف له وحده من يحمل كرت الجاسوس!</p>
-        </div>
-        <p class="hint" style="color:#d8c9a4">لا يُكشف الجاسوس إلا لصاحب الكرت وحده.</p>`,
-        () => playSound('helpbox'));
-      toast(`🕵️ سحب ${sa.byName} كرت "كشف الجاسوس"!`);
-    }
-  }
-
   // إشعار: كُشفت لك بطاقة (إجابة، منو انتي، صطيف، الدرك، أبو الطيب…)
   if (S.me.notice && S.me.notice.at !== shownNotice) {
     shownNotice = S.me.notice.at;
@@ -2131,25 +1927,18 @@ function render({ initial = false } = {}) {
       () => (nt.via === 'صطيف' ? playSoundQueued : playSound)('reveal'));
   }
 
-  // إشعار خروج لاعب: كروته تُكشف للجميع (خروج المافيا يُعرض في تقرير الجلسة بدون تكرار)
+  // إشعار خروج لاعب: كروته تُكشف للجميع
   if (S.elimination && S.elimination.at !== shownElim) {
     shownElim = S.elimination.at;
     const e = S.elimination;
-    const isMafiaElim = ['mafia_vote', 'mafia_spy', 'mafia_sniper'].includes(e.reason);
-    if (e.id !== myId && !isMafiaElim) {
+    if (e.id !== myId) {
       const why = { accuse: 'توقّع خطأً وخرج من اللعبة',
                     satour: 'قُتل بكرت أبو ساطور',
                     revenge: 'مات في الثأر',
-                    edam: 'نُفّذ فيه حكم الإعدام',
-                    mafia_vote: 'أُقصي بتصويت المافيا',
-                    mafia_spy: 'اغتاله الجاسوس في جلسة المافيا',
-                    mafia_sniper: 'اغتاله قناص الصالحين' }[e.reason] || 'خرج من اللعبة';
-      const emc = e.mafiaRole ? mafiaCard(e.mafiaRole) : null;
+                    edam: 'نُفّذ فيه حكم الإعدام' }[e.reason] || 'خرج من اللعبة';
       modal(`<h3>🚪 خرج ${esc(e.name)}</h3>
         <p class="hint">${why} — وهذه بطاقاته، وقد شُطبت من محضرك تلقائياً:</p>
-        <div class="grid3">${e.hand.map(c => cardHTML(c, 'known')).join('')}${
-          emc ? `<div class="card mafia-card"><img src="${emc.img}" alt=""><div class="cn">🎭 ${emc.name}</div></div>` : ''
-        }</div>
+        <div class="grid3">${e.hand.map(c => cardHTML(c, 'known')).join('')}</div>
         <p class="hint" style="color:#9fd8ae">استبعِد هذه البطاقات من الجريمة.</p>`);
     }
   }
@@ -2246,24 +2035,10 @@ function render({ initial = false } = {}) {
               <td class="gs">${esc(gsn)}</td></tr>`;
           }).join('')}</table>`
       : '';
-    const mafiaHeadline = S.mafiaWin
-      ? (() => {
-          const spyNames = (S.mafiaWinners || [S.winner])
-            .map(id => esc(S.players.find(p => p.id === id)?.name || '—')).join(' و ');
-          return `<p style="text-align:center;font-size:20px;color:#f0d67a">🎭 فاز ${spyNames} (${(S.mafiaWinners?.length || 1) > 1 ? 'الجاسوسان' : 'الجاسوس'})!</p>`;
-        })()
-      : `<p style="text-align:center;font-size:20px;color:#f0d67a">🏆 ${esc(w?.name || '—')} هو زعيم الحارة!</p>`;
-    const mafiaRolesSummary = S.mode === 'mafia'
-      ? `<div class="cat-h">أدوار المافيا</div>
-         <div class="mafia-inspect-list">${S.players.map(p =>
-           `• <b>${esc(p.name)}</b>: <span style="color:#f0d67a">${mafiaCard(p.mafiaRole)?.name || '—'}</span>`
-         ).join('<br>')}</div>`
-      : '';
     modal(`<h3>انتهت اللعبة</h3>
-      ${mafiaHeadline}
+      <p style="text-align:center;font-size:20px;color:#f0d67a">🏆 ${esc(w?.name || '—')} هو زعيم الحارة!</p>
       <div class="cat-h">الجريمة كانت</div>
       <div class="grid3">${S.solution ? [S.solution.character, S.solution.weapon, S.solution.place].map(c => cardHTML(c)).join('') : ''}</div>
-      ${mafiaRolesSummary}
       ${table}
       <button class="btn" id="btn-again">لعبة جديدة</button>`,
       () => { $('#btn-again').onclick = leaveToHome; });

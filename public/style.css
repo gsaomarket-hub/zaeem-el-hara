@@ -48,6 +48,7 @@ body{background-image:
   justify-content:center;
   gap:6px;
 }
+.btn.resume-btn[hidden]{display:none}
 .btn.resume-btn b{color:#fff3b0;letter-spacing:2px;font-weight:900}
 .btn.resume-btn.has-ses{
   animation:resumepulse 2.4s ease-in-out infinite;
