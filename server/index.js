@@ -22,7 +22,7 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(express.static(path.join(__dirname, '..', 'public'), { etag: true, maxAge: 0 }));
+app.use(express.static(path.join(__dirname, '..', 'Public'), { etag: true, maxAge: 0 }));
 app.use('/shared', express.static(path.join(__dirname, '..', 'shared'), { etag: true, maxAge: 0 }));
 
 const rooms = new Map();
